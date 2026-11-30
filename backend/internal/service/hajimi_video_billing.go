@@ -80,7 +80,9 @@ func (s *OpenAIGatewayService) HajimiVideoGroupAccount(ctx context.Context, grou
 			selected = account
 		}
 	}
-	return selected, nil
+	// Scheduler candidates are compact projections. Read the account payload
+	// through the same hydration path used for paid submissions.
+	return s.hydrateSelectedAccount(ctx, selected)
 }
 
 func (s *OpenAIGatewayService) PrepareHajimiVideoBilling(account *Account, apiKey *APIKey, model string, body []byte) (*FZYVideoBillingJob, error) {

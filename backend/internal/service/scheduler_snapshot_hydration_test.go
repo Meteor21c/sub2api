@@ -294,3 +294,34 @@ func TestGatewaySelectAccountWithLoadAwareness_SkipsAntigravityGeminiFamilyRateL
 		t.Fatalf("expected scheduler to skip Gemini-family limited antigravity account 1, got %d", result.Account.ID)
 	}
 }
+
+func TestHajimiVideoGroupAccountHydratesTariff(t *testing.T) {
+	const model = "MiniMax-H3"
+	candidate := &Account{
+		ID: 11, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{
+			"base_url":      "https://canvas.hajimi.chat",
+			"model_mapping": map[string]any{model: model},
+		},
+	}
+	full := &Account{
+		ID: candidate.ID, Platform: candidate.Platform, Type: candidate.Type, Status: candidate.Status, Schedulable: true,
+		Credentials: candidate.Credentials,
+		Extra: map[string]any{"hajimi_video_prices": map[string]any{
+			model: map[string]any{"upstream_per_task": 0.8, "sale_per_task": 0.92},
+		}},
+	}
+	cache := &snapshotHydrationCache{snapshot: []*Account{candidate}, accounts: map[int64]*Account{candidate.ID: full}}
+	svc := &OpenAIGatewayService{schedulerSnapshot: NewSchedulerSnapshotService(cache, nil, nil, nil, nil)}
+	groupID := int64(63)
+	for _, requested := range []string{"", model} {
+		account, err := svc.HajimiVideoGroupAccount(context.Background(), &groupID, requested)
+		if err != nil {
+			t.Fatal(err)
+		}
+		price, err := hajimiVideoPrice(account, model)
+		if err != nil || price.SalePerTask != "0.92" {
+			t.Fatalf("expected hydrated video tariff, got %q (%v)", price.SalePerTask, err)
+		}
+	}
+}
