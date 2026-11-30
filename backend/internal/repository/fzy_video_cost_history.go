@@ -7,7 +7,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
-func (r *usageBillingRepository) ListFZYVideoCostSamples(ctx context.Context, userID int64, model string, limit int) ([]service.FZYVideoCostSample, error) {
+func (r *usageBillingRepository) ListFZYVideoCostSamples(ctx context.Context, userID, groupID int64, model string, limit int) ([]service.FZYVideoCostSample, error) {
 	if r == nil || r.db == nil || userID <= 0 || model == "" {
 		return nil, service.ErrFZYVideoBillingUnavailable
 	}
@@ -19,7 +19,9 @@ func (r *usageBillingRepository) ListFZYVideoCostSamples(ctx context.Context, us
 		FROM fzy_video_billing_jobs
 		WHERE user_id=$1 AND model=$2 AND status='settled' AND actual_amount>0
 		AND created_at >= NOW()-INTERVAL '90 days'
-		ORDER BY created_at DESC,id DESC LIMIT $3`, userID, model, limit)
+		AND ($4::BIGINT=0 OR COALESCE(price_snapshot->>'group_id',
+		    (SELECT group_id::text FROM api_keys WHERE api_keys.id=fzy_video_billing_jobs.api_key_id))=$4::BIGINT::text)
+		ORDER BY created_at DESC,id DESC LIMIT $3`, userID, model, limit, groupID)
 	if err != nil {
 		return nil, err
 	}

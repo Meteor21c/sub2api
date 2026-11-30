@@ -37,6 +37,20 @@ func (j *FZYVideoBillingJob) PricingPreview() map[string]any {
 	if j == nil {
 		return nil
 	}
+	if j.Price.IsPerTask() {
+		row := map[string]any{
+			"provider": "fixed-video", "billing_mode": "task", "currency": j.Price.Currency, "model": j.Price.Model,
+			"sale_per_task": j.Price.SalePerTask, "estimated_amount": j.Price.SalePerTask,
+			"precharge_amount": j.HoldAmount, "reserved_amount": j.HoldAmount,
+		}
+		if j.Price.OfficialPerTask != "" {
+			row["official_per_task"] = j.Price.OfficialPerTask
+			official, _ := decimal.NewFromString(j.Price.OfficialPerTask)
+			sale, _ := decimal.NewFromString(j.Price.SalePerTask)
+			row["sale_rate_to_official"] = sale.Div(official).String()
+		}
+		return row
+	}
 	discount, _ := decimal.NewFromString(j.Price.DiscountRate)
 	markup, _ := decimal.NewFromString(j.Price.MarkupRate)
 	mode := "token"
@@ -77,6 +91,7 @@ func (j *FZYVideoBillingJob) PricingPreview() map[string]any {
 // FZYVideoBillingRepository is intentionally separate from the general usage
 // interface so existing gateway/test implementations remain unchanged.
 type FZYVideoBillingRepository interface {
+	ResolveHajimiVideoAccount(context.Context, int64, string, int64, int64) (int64, error)
 	ReserveFZYVideo(ctx context.Context, job *FZYVideoBillingJob) error
 	BindFZYVideo(ctx context.Context, id, taskID string) error
 	ReleaseFZYVideo(ctx context.Context, id string) (bool, error)
@@ -133,6 +148,7 @@ func (s *OpenAIGatewayService) PrepareFZYVideoBilling(ctx context.Context, accou
 	if err != nil {
 		return nil, err
 	}
+	price.GroupID = apiKey.Group.ID
 	price.AspectRatio = fzyVideoAspectRatio(model, body)
 	price.ModelSelectedDuration = gjson.GetBytes(body, "duration").Int() == -1
 	price.ExpectedInputVideo = fzyRequestHasInputVideo(body)
@@ -309,7 +325,7 @@ func calculateFZYVideoCostForProviderUsage(job *FZYVideoBillingJob, outputTokens
 		return nil, err
 	}
 	mode := string(BillingModeToken)
-	if job.Price.IsPerSecond() {
+	if !job.Price.RequiresOutputTokens() {
 		mode = string(BillingModeVideo)
 	}
 	total := official.Round(UsageBillingMonetaryScale).InexactFloat64()

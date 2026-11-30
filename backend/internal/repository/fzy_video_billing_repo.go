@@ -278,7 +278,7 @@ func (r *usageBillingRepository) SettleFZYVideo(ctx context.Context, id string, 
 	if status == "settled" {
 		return &service.UsageBillingApplyResult{Applied: false}, nil
 	}
-	if mode != "second" && outputTokens <= 0 {
+	if mode == "token" && outputTokens <= 0 {
 		return nil, service.ErrFZYVideoBillingUnavailable
 	}
 	if status != "pending" || taskID == "" || userID != cmd.UserID || apiKeyID != cmd.APIKeyID || accountID != cmd.AccountID {
@@ -339,4 +339,19 @@ func restoreFZYVideoPriceSnapshot(job *service.FZYVideoBillingJob, raw []byte) e
 	}
 	job.Price = price
 	return nil
+}
+
+func (r *usageBillingRepository) ResolveHajimiVideoAccount(ctx context.Context, groupID int64, taskID string, userID, keyID int64) (int64, error) {
+	if r == nil || r.db == nil {
+		return 0, service.ErrFZYVideoBillingUnavailable
+	}
+	var accountID int64
+	err := r.db.QueryRowContext(ctx, `SELECT account_id FROM fzy_video_billing_jobs
+		WHERE user_id=$1 AND api_key_id=$2 AND task_id=$3 AND billing_mode='task'
+		AND price_snapshot->>'group_id'=$4::BIGINT::text ORDER BY created_at DESC LIMIT 1`,
+		userID, keyID, taskID, groupID).Scan(&accountID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return accountID, err
 }

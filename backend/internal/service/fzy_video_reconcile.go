@@ -71,12 +71,18 @@ func (s *OpenAIGatewayService) reconcileFZYVideoJob(ctx context.Context, repo FZ
 		return ErrFZYVideoBillingUnavailable
 	}
 	account, err := s.accountRepo.GetByID(ctx, job.AccountID)
-	if err != nil || !IsFZYVideoBridgeAccount(account) {
-		return errors.New("FZY video provider account is unavailable")
+	if err != nil || job.Price.IsPerTask() && !IsHajimiVideoAccount(account) ||
+		!job.Price.IsPerTask() && !IsFZYVideoBridgeAccount(account) {
+		return errors.New("video provider account is unavailable")
 	}
-	credential, err := resolveCredentialAccount(ctx, s.accountRepo, account)
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	credential := account
+	if !job.Price.IsPerTask() {
+		credential, err = resolveCredentialAccount(ctx, s.accountRepo, account)
+		if err != nil {
+			return err
+		}
 	}
 	token := strings.TrimSpace(credential.GetCredential("api_key"))
 	if token == "" {
@@ -86,17 +92,30 @@ func (s *OpenAIGatewayService) reconcileFZYVideoJob(ctx context.Context, repo FZ
 	if err != nil {
 		return err
 	}
+	ctx = WithHTTPUpstreamRedirectsDisabled(ctx)
+	if job.Price.IsPerTask() {
+		ctx = WithHTTPUpstreamPublicHostsOnly(ctx)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("X-Meteor-Billing-Only", "1")
-	applyFZYAssetRequestHeaders(req.Header, account, fzyAssetRequestIdentity{userID: job.UserID})
-	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	var resp *http.Response
+	if job.Price.IsPerTask() {
+		proxyURL := ""
+		if account.ProxyID != nil && account.Proxy != nil {
+			proxyURL = account.Proxy.URL()
+		}
+		resp, err = s.httpUpstream.Do(req, proxyURL, account.ID, account.Concurrency)
+	} else {
+		req.Header.Set("X-Meteor-Billing-Only", "1")
+		applyFZYAssetRequestHeaders(req.Header, account, fzyAssetRequestIdentity{userID: job.UserID})
+		resp, err = (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	}
 	if err != nil {
-		return err
+		return errors.New("video provider status request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -106,6 +125,12 @@ func (s *OpenAIGatewayService) reconcileFZYVideoJob(ctx context.Context, repo FZ
 	if err != nil || !gjson.ValidBytes(body) {
 		return errors.New("FZY video status response is invalid")
 	}
+	if job.Price.IsPerTask() {
+		body, err = NormalizeHajimiVideoStatus(body, job.TaskID, "")
+		if err != nil {
+			return err
+		}
+	}
 	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "status").String()))
 	if status == "failed" || status == "expired" || status == "cancelled" || status == "canceled" {
 		return s.ReleaseFZYVideoBilling(ctx, job.ID, job.UserID)
@@ -114,7 +139,7 @@ func (s *OpenAIGatewayService) reconcileFZYVideoJob(ctx context.Context, repo FZ
 		return nil
 	}
 	usage := providerTokenUsageFromGrokStatus(body)
-	if !job.Price.IsPerSecond() && usage.OutputTokens <= 0 {
+	if job.Price.RequiresOutputTokens() && usage.OutputTokens <= 0 {
 		return errors.New("completed FZY video did not include output tokens")
 	}
 	user, err := s.userRepo.GetByID(ctx, job.UserID)

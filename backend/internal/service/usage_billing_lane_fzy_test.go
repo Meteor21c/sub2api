@@ -15,7 +15,7 @@ func TestUsageBillingLaneFZYUnavailableDoesNotFallBackToGeneralBilling(t *testin
 		result, err := lanes.SettleFZYVideo(ctx, "unavailable", 100, 10, &UsageBillingCommand{BalanceCost: 10})
 		require.Nil(t, result)
 		require.ErrorIs(t, err, ErrFZYVideoBillingUnavailable)
-		samples, err := lanes.ListFZYVideoCostSamples(ctx, 42, "doubao-seedance-2.0", 20)
+		samples, err := lanes.ListFZYVideoCostSamples(ctx, 42, 24, "doubao-seedance-2.0", 20)
 		require.Nil(t, samples)
 		require.ErrorIs(t, err, ErrFZYVideoBillingUnavailable)
 	}

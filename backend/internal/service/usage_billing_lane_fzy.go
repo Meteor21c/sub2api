@@ -92,11 +92,19 @@ func (c *UsageBillingLaneCombiner) LoadFZYVideoAPIKey(ctx context.Context, id in
 	return repo.LoadFZYVideoAPIKey(ctx, id)
 }
 
-func (c *UsageBillingLaneCombiner) ListFZYVideoCostSamples(ctx context.Context, userID int64, model string, limit int) ([]FZYVideoCostSample, error) {
+func (c *UsageBillingLaneCombiner) ListFZYVideoCostSamples(ctx context.Context, userID, groupID int64, model string, limit int) ([]FZYVideoCostSample, error) {
 	if c != nil {
 		if repo, ok := c.repo.(fzyVideoCostHistoryRepository); ok {
-			return repo.ListFZYVideoCostSamples(ctx, userID, model, limit)
+			return repo.ListFZYVideoCostSamples(ctx, userID, groupID, model, limit)
 		}
 	}
 	return nil, ErrFZYVideoBillingUnavailable
+}
+
+func (c *UsageBillingLaneCombiner) ResolveHajimiVideoAccount(ctx context.Context, groupID int64, taskID string, userID, keyID int64) (int64, error) {
+	repo, err := c.fzyVideoRepository()
+	if err != nil {
+		return 0, err
+	}
+	return repo.ResolveHajimiVideoAccount(ctx, groupID, taskID, userID, keyID)
 }

@@ -50,15 +50,15 @@ type FZYVideoCostRecord struct {
 }
 
 type fzyVideoCostHistoryRepository interface {
-	ListFZYVideoCostSamples(context.Context, int64, string, int) ([]FZYVideoCostSample, error)
+	ListFZYVideoCostSamples(context.Context, int64, int64, string, int) ([]FZYVideoCostSample, error)
 }
 
-func (s *OpenAIGatewayService) FZYVideoCostHistory(ctx context.Context, userID int64, model string) ([]FZYVideoCostRecord, error) {
+func (s *OpenAIGatewayService) FZYVideoCostHistory(ctx context.Context, userID, groupID int64, model string) ([]FZYVideoCostRecord, error) {
 	repo, ok := s.usageBillingRepo.(fzyVideoCostHistoryRepository)
 	if !ok || userID <= 0 {
 		return nil, ErrFZYVideoBillingUnavailable
 	}
-	samples, err := repo.ListFZYVideoCostSamples(ctx, userID, model, 20)
+	samples, err := repo.ListFZYVideoCostSamples(ctx, userID, groupID, model, 20)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +70,7 @@ func (s *OpenAIGatewayService) FZYVideoCostHistory(ctx context.Context, userID i
 		}
 		seconds, source := sample.duration()
 		var average *string
-		if seconds > 0 {
+		if seconds > 0 && !sample.Price.IsPerTask() {
 			value := amount.Div(decimal.NewFromFloat(seconds)).Round(8).String()
 			average = &value
 		}
@@ -120,7 +120,7 @@ func (s *OpenAIGatewayService) applyFZYVideoEstimate(ctx context.Context, job *F
 		if !ok {
 			return ErrFZYVideoBillingUnavailable
 		}
-		samples, err := repo.ListFZYVideoCostSamples(ctx, job.UserID, job.Price.Model, fzyVideoHistoryLimit)
+		samples, err := repo.ListFZYVideoCostSamples(ctx, job.UserID, job.Price.GroupID, job.Price.Model, fzyVideoHistoryLimit)
 		if err != nil {
 			return err
 		}

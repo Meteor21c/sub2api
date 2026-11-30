@@ -312,6 +312,7 @@ type OpenAIForwardResult struct {
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
 	wsAccountFailoverReplayInput []json.RawMessage
+	hajimiVideoCreate            []byte
 }
 
 // SucceededForScheduling reports whether this result is an upstream success

@@ -1527,6 +1527,7 @@
           <GrokBaseUrlPresets
             v-if="form.platform === 'grok'"
             class="mt-2"
+            include-hajimi
             @select="apiKeyBaseUrl = $event"
           />
           <CnBaseUrlPresets
@@ -1575,6 +1576,8 @@
           />
           <p v-if="apiKeyHint" class="input-hint">{{ apiKeyHint }}</p>
         </div>
+
+        <HajimiVideoTariffsEditor v-if="isHajimiVideoAccount" v-model="hajimiVideoPrices" />
 
         <!-- 上游倍率自动探测：全部 API-key 平台可用（所在区块已限定 apikey 类型） -->
         <div
@@ -4208,6 +4211,8 @@ import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
+import HajimiVideoTariffsEditor from '@/components/account/HajimiVideoTariffsEditor.vue'
+import { buildHajimiVideoPrices, HAJIMI_VIDEO_PRICES_KEY, isHajimiVideoBaseUrl, type HajimiPriceDraft } from '@/components/account/hajimiVideoTariffs'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
 import { applyExplicitCacheUpstreamCredentials, isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
 import OpenCodeGoProtocolRulesEditor from '@/components/account/OpenCodeGoProtocolRulesEditor.vue'
@@ -4439,6 +4444,10 @@ const submitting = ref(false)
 const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>('oauth-based') // UI selection for account category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const apiKeyBaseUrl = ref('https://api.anthropic.com')
+const hajimiVideoPrices = ref<HajimiPriceDraft>({})
+const isHajimiVideoAccount = computed(() =>
+  form.platform === 'grok' && form.type === 'apikey' && isHajimiVideoBaseUrl(apiKeyBaseUrl.value)
+)
 const apiKeyValue = ref('')
 const upstreamGroupSyncEnabled = ref(false)
 function setUpstreamGroupSync(enabled: boolean) {
@@ -5701,6 +5710,7 @@ const resetForm = () => {
   openCodeGoProtocolRules.value = cloneOpenCodeGoProtocolRules(defaultOpenCodeProtocolRules('zen'))
   adaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
   apiKeyBaseUrl.value = 'https://api.anthropic.com'
+  hajimiVideoPrices.value = {}
   apiKeyValue.value = ''
   upstreamRequestIdHeader.value = ''
   upstreamBillingAutoProbeEnabled.value = true
@@ -6296,7 +6306,17 @@ const handleSubmit = async () => {
   }
 
   form.credentials = credentials
-  const extra = buildAnthropicExtra(buildOpenAIExtra())
+  let extra = buildAnthropicExtra(buildOpenAIExtra())
+  if (isHajimiVideoAccount.value) {
+    const prices = buildHajimiVideoPrices(hajimiVideoPrices.value)
+    if (!prices) {
+      appStore.showError(t('admin.accounts.hajimiVideoTariffs.invalid'))
+      return
+    }
+    if (Object.keys(prices).length > 0) {
+      extra = { ...extra, [HAJIMI_VIDEO_PRICES_KEY]: prices }
+    }
+  }
 
   await doCreateAccount({
     ...form,

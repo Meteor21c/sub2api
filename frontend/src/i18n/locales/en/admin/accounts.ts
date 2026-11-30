@@ -1012,8 +1012,17 @@ export default {
         invalid: 'Invalid upstream address (must be a full http(s):// URL)',
         presets: {
           cli: 'Grok Build CLI',
-          official: 'Official API'
+          official: 'Official API',
+          hajimi: 'Hajimi Video'
         }
+      },
+      hajimiVideoTariffs: {
+        title: 'Hajimi Video Pricing per Task',
+        hint: 'Enter amounts in CNY per task. Models without prices cannot accept tasks. Use the model restrictions to choose which models the group offers.',
+        upstream_per_task: 'Upstream price',
+        sale_per_task: 'Sale price',
+        official_per_task: 'Official price (optional)',
+        invalid: 'Enter positive values for both upstream and sale prices. If entered, the official price must also be positive.'
       },
       grokClientToolCache: {
         title: 'Client Tool Cache (May Change Automatic Tool Selection)',

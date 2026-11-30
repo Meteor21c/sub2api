@@ -166,27 +166,42 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		defer userReleaseFunc()
 	}
 
-	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
-		reqLog.Info("grok_media.billing_eligibility_check_failed", zap.Error(err))
-		status, code, message, retryAfter := billingErrorDetails(err)
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
+	if !endpoint.IsVideoLookupRequest() {
+		if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+			reqLog.Info("grok_media.billing_eligibility_check_failed", zap.Error(err))
+			status, code, message, retryAfter := billingErrorDetails(err)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return
 		}
-		h.errorResponse(c, status, code, message)
-		return
 	}
 
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
-	if inflightErr != nil {
-		status, code, message, retryAfter := billingErrorDetails(inflightErr)
-		if retryAfter > 0 {
-			c.Header("Retry-After", strconv.Itoa(retryAfter))
+	var fixedVideoGroup bool
+	if endpoint == service.GrokMediaEndpointVideosGenerations && service.IsHajimiVideoModel(requestModel) {
+		fixedAccount, lookupErr := h.gatewayService.HajimiVideoGroupAccount(c.Request.Context(), apiKey.GroupID, requestModel)
+		if lookupErr != nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Video pricing is temporarily unavailable")
+			return
 		}
-		h.errorResponse(c, status, code, message)
-		return
+		fixedVideoGroup = fixedAccount != nil
 	}
-	defer inflightDone()
+	// The fixed tariff uses a durable hold below. Do not apply the generic
+	// Grok per-second estimator in addition to it.
+	if !endpoint.IsVideoLookupRequest() && !fixedVideoGroup {
+		inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, grokMediaInflightEstimate(endpoint, routingModel, requestInfo, body))
+		if inflightErr != nil {
+			status, code, message, retryAfter := billingErrorDetails(inflightErr)
+			if retryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(retryAfter))
+			}
+			h.errorResponse(c, status, code, message)
+			return
+		}
+		defer inflightDone()
+	}
 
 	sessionSeed := body
 	if len(sessionSeed) == 0 && strings.TrimSpace(requestID) != "" {
@@ -199,6 +214,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		boundLookupAccountID, err = h.gatewayService.ResolveGrokMediaVideoRequestAccount(
 			c.Request.Context(), apiKey.GroupID, requestID, subject.UserID, apiKey.ID,
 		)
+		if err != nil || boundLookupAccountID <= 0 {
+			boundLookupAccountID, err = h.gatewayService.ResolveHajimiVideoAccount(c.Request.Context(),
+				apiKey.GroupID, requestID, subject.UserID, apiKey.ID)
+		}
 		if err != nil || boundLookupAccountID <= 0 {
 			reqLog.Info("grok_media.video_lookup_owner_binding_missing", zap.Error(err))
 			h.errorResponse(c, http.StatusNotFound, "not_found_error", "Video request not found")
@@ -385,8 +404,21 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		var fzyReservation *service.FZYVideoBillingJob
-		if endpoint == service.GrokMediaEndpointVideosGenerations && service.IsFZYPricedVideoAccount(account, requestModel) {
-			fzyReservation, err = h.gatewayService.PrepareFZYVideoBilling(requestCtx, account, apiKey, apiKey.User, requestModel, body)
+		hajimiAccount := service.IsHajimiVideoAccount(account)
+		if endpoint == service.GrokMediaEndpointVideosGenerations && fixedVideoGroup != hajimiAccount {
+			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Video pricing is temporarily unavailable")
+			return
+		}
+		if endpoint == service.GrokMediaEndpointVideosGenerations && (hajimiAccount || service.IsFZYPricedVideoAccount(account, requestModel)) {
+			if hajimiAccount {
+				if _, validationErr := service.PrepareHajimiVideoCreate(account, body, contentType); validationErr != nil {
+					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", validationErr.Error())
+					return
+				}
+				fzyReservation, err = h.gatewayService.PrepareHajimiVideoBilling(account, apiKey, requestModel, body)
+			} else {
+				fzyReservation, err = h.gatewayService.PrepareFZYVideoBilling(requestCtx, account, apiKey, apiKey.User, requestModel, body)
+			}
 			if err != nil {
 				reqLog.Error("fzy_video.price_snapshot_failed", zap.Error(err))
 				h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Provider video pricing is temporarily unavailable")
@@ -434,6 +466,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
 
 		if err != nil {
+			if hajimiAccount && fzyReservation != nil && errors.Is(err, service.ErrHajimiVideoCreationUnconfirmed) {
+				reqLog.Warn("video.submission_unconfirmed", zap.String("reservation_id", fzyReservation.ID))
+				h.errorResponse(c, http.StatusBadGateway, "video_submission_unconfirmed", "Video submission could not be confirmed")
+				return
+			}
 			if fzyReservation != nil {
 				if releaseErr := h.gatewayService.ReleaseFZYVideoBilling(requestCtx, fzyReservation.ID, subject.UserID); releaseErr != nil {
 					reqLog.Error("fzy_video.release_after_create_failure_failed", zap.String("reservation_id", fzyReservation.ID), zap.Error(releaseErr))
@@ -530,6 +567,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				// The provider may have accepted a paid task. Preserve the hold for
 				// reconciliation; never refund it and then bill the task again.
 				reqLog.Error("fzy_video.bind_failed", zap.String("reservation_id", fzyReservation.ID), zap.String("task_id", result.ResponseID), zap.Error(bindErr))
+				if hajimiAccount {
+					h.errorResponse(c, http.StatusBadGateway, "video_submission_unconfirmed", "Video submission could not be confirmed")
+				}
 				return
 			}
 		}
@@ -544,6 +584,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					zap.String("request_id", result.ResponseID),
 					zap.Error(err),
 				)
+			}
+			if hajimiAccount {
+				service.WriteHajimiVideoCreateResponse(c, result)
+				return
 			}
 			// Defer billing until status polling observes video.url. Persist create-time
 			// model/duration/resolution so status can still price if upstream omits them.
@@ -583,7 +627,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 		} else if endpoint == service.GrokMediaEndpointVideoStatus || endpoint == service.GrokMediaEndpointVideoContent {
 			taskID := strings.TrimSpace(requestID)
-			if service.IsFZYVideoBridgeAccount(account) {
+			if hajimiAccount || service.IsFZYVideoBridgeAccount(account) {
 				job, loadErr := h.gatewayService.LoadFZYVideoBilling(requestCtx, taskID, subject.UserID, apiKey.ID, account.ID)
 				if loadErr != nil || job == nil {
 					reqLog.Error("fzy_video.reservation_missing", zap.String("task_id", taskID), zap.Error(loadErr))
@@ -592,7 +636,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 						reqLog.Error("fzy_video.release_failed_task_failed", zap.String("task_id", taskID), zap.Error(releaseErr))
 					}
 				} else if result.VideoCount > 0 && job.Status == "pending" {
-					if !job.Price.IsPerSecond() && result.Usage.OutputTokens <= 0 {
+					if job.Price.RequiresOutputTokens() && result.Usage.OutputTokens <= 0 {
 						reqLog.Error("fzy_video.completed_without_provider_tokens", zap.String("task_id", taskID))
 					} else {
 						billResult := *result

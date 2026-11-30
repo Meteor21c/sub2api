@@ -26,21 +26,45 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 		return
 	}
 	model := strings.TrimSpace(c.Query("model"))
-	if model == "" && c.Query("catalog") == "true" {
+	isCatalog := c.Query("catalog") == "true"
+	isHistory := c.Query("history") == "true"
+	c.Header("Cache-Control", "private, no-store")
+	if isCatalog || service.IsHajimiVideoModel(model) {
+		requestedModel := model
+		if isCatalog {
+			requestedModel = ""
+		}
+		account, err := h.gatewayService.HajimiVideoGroupAccount(c.Request.Context(), apiKey.GroupID, requestedModel)
+		if err != nil {
+			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Video pricing is temporarily unavailable")
+			return
+		}
+		if account != nil {
+			switch {
+			case isCatalog:
+				c.JSON(http.StatusOK, service.HajimiVideoCatalog(account))
+			case isHistory:
+				h.videoPricingHistory(c, apiKey, model)
+			default:
+				job, err := h.gatewayService.PrepareHajimiVideoBilling(account, apiKey, model, nil)
+				if err != nil {
+					h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Video pricing is temporarily unavailable")
+					return
+				}
+				c.JSON(http.StatusOK, job.PricingPreview())
+			}
+			return
+		}
+	}
+	if model == "" && isCatalog {
 		model = "doubao-seedance-2.0"
 	}
 	if !strings.HasPrefix(model, "doubao-seedance-") && model != "kling-v3" && model != "kling-v3-omni" && model != "MiniMax-H3" && model != "tencent-mps-superres" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Provider pricing is available only for FZY video models")
 		return
 	}
-	if c.Query("history") == "true" {
-		rows, err := h.gatewayService.FZYVideoCostHistory(c.Request.Context(), apiKey.User.ID, model)
-		if err != nil {
-			h.errorResponse(c, http.StatusServiceUnavailable, "video_history_unavailable", "Video cost history is temporarily unavailable")
-			return
-		}
-		c.Header("Cache-Control", "private, no-store")
-		c.JSON(http.StatusOK, gin.H{"history": rows})
+	if isHistory {
+		h.videoPricingHistory(c, apiKey, model)
 		return
 	}
 	resolutionDefault := "720p"
@@ -108,7 +132,7 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Selected video account does not use FZY scenario billing")
 		return
 	}
-	if c.Query("catalog") == "true" {
+	if isCatalog {
 		catalog, err := h.gatewayService.FZYVideoCatalog(c.Request.Context(), selection.Account, model)
 		if err != nil {
 			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Provider video catalog is temporarily unavailable")
@@ -123,4 +147,13 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, job.PricingPreview())
+}
+
+func (h *OpenAIGatewayHandler) videoPricingHistory(c *gin.Context, apiKey *service.APIKey, model string) {
+	rows, err := h.gatewayService.FZYVideoCostHistory(c.Request.Context(), apiKey.User.ID, *apiKey.GroupID, model)
+	if err != nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "video_history_unavailable", "Video cost history is temporarily unavailable")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"history": rows})
 }

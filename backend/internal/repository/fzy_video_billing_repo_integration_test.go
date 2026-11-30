@@ -74,7 +74,7 @@ func TestFZYVideoBillingReserveSettleReleaseAndDeduplicate(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, settled.Applied)
 	assertFZYVideoBalance(t, ctx, user.ID, 0.67788661, 0)
-	samples, err := repo.ListFZYVideoCostSamples(ctx, user.ID, price.Model, 20)
+	samples, err := repo.ListFZYVideoCostSamples(ctx, user.ID, 0, price.Model, 20)
 	require.NoError(t, err)
 	require.Len(t, samples, 1)
 	require.Equal(t, int64(40594), samples[0].OutputTokens)

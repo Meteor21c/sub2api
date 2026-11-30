@@ -112,6 +112,9 @@ func buildGrokBillingURL(account *Account, cfg *config.Config, weekly bool) (str
 }
 
 func buildGrokMediaURL(account *Account, cfg *config.Config, endpoint GrokMediaEndpoint, requestID string) (string, error) {
+	if IsHajimiVideoAccount(account) {
+		return buildHajimiVideoURL(cfg, endpoint, requestID)
+	}
 	validator, err := grokBaseURLValidator(account, cfg)
 	if err != nil {
 		return "", err

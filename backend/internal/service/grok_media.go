@@ -185,6 +185,13 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 	appendJSONImageURLs(gjson.GetBytes(body, "image"))
 	appendJSONImageURLs(gjson.GetBytes(body, "images"))
 	appendJSONImageURLs(gjson.GetBytes(body, "reference_images"))
+	if info.Model == "sd2.5pp" {
+		for _, reference := range gjson.GetBytes(body, "references").Array() {
+			if reference.Get("kind").String() == "image" {
+				appendJSONImageURLs(reference.Get("data"))
+			}
+		}
+	}
 	info.MaskImageURL = extractGrokMediaImageURL(gjson.GetBytes(body, "mask"))
 }
 
@@ -693,6 +700,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	if account.Platform != PlatformGrok {
 		return nil, fmt.Errorf("account platform %s is not supported for grok media", account.Platform)
+	}
+	if IsHajimiVideoAccount(account) {
+		return s.forwardHajimiVideo(ctx, c, account, endpoint, requestID, body, contentType)
 	}
 
 	token, _, err := s.getRequestCredential(ctx, c, account)

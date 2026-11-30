@@ -18,7 +18,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const fzyMarketplaceURL = "https://admin-aigc.fzyinghe.com/admin-api/router/aiModel/marketplace/byApiKey"
+const fzyMarketplaceURL = "https://www.huanchangai.com/admin-api/router/aiModel/marketplace/byApiKey"
 const fzyPricingSource = "fzyinghe-marketplace-by-api-key"
 
 var fzyVideoMarkup = decimal.RequireFromString("1.15")
@@ -38,6 +38,10 @@ type FZYVideoPriceSnapshot struct {
 	SalePerMillion        string              `json:"sale_per_million"`
 	OfficialPerSecond     string              `json:"official_per_second,omitempty"`
 	SalePerSecond         string              `json:"sale_per_second,omitempty"`
+	OfficialPerTask       string              `json:"official_per_task,omitempty"`
+	UpstreamPerTask       string              `json:"upstream_per_task,omitempty"`
+	SalePerTask           string              `json:"sale_per_task,omitempty"`
+	GroupID               int64               `json:"group_id,omitempty"`
 	Resolution            string              `json:"resolution,omitempty"`
 	FrameRate             int                 `json:"frame_rate,omitempty"`
 	Surcharges            []FZYVideoSurcharge `json:"surcharges,omitempty"`
@@ -76,7 +80,7 @@ func fzyValidSeconds(value *float64) bool {
 	return value != nil && !math.IsNaN(*value) && !math.IsInf(*value, 0) && *value >= 0 && *value <= 86400
 }
 func (p FZYVideoPriceSnapshot) priceUnitsForProviderUsage(outputTokens, durationSeconds int, usage *FZYVideoProviderUsage) (decimal.Decimal, decimal.Decimal, error) {
-	if p.Model != "MiniMax-H3" {
+	if p.Model != "MiniMax-H3" || p.IsPerTask() {
 		return p.priceUnits(outputTokens, durationSeconds)
 	}
 	if len(p.Surcharges) != 2 {
@@ -136,14 +140,39 @@ func (p FZYVideoPriceSnapshot) ProviderCostForProviderUsage(tokens, duration int
 	if err != nil {
 		return 0, err
 	}
+	if p.IsPerTask() {
+		return fixedVideoProviderCost(p)
+	}
 	discount, err := decimal.NewFromString(p.DiscountRate)
 	if err != nil || !discount.IsPositive() {
 		return 0, errors.New("video provider discount is invalid")
 	}
 	return official.Mul(discount).Round(UsageBillingMonetaryScale).InexactFloat64(), nil
 }
-func (p FZYVideoPriceSnapshot) IsPerSecond() bool { return p.BillingMode == "second" }
+func (p FZYVideoPriceSnapshot) IsPerSecond() bool          { return p.BillingMode == "second" }
+func (p FZYVideoPriceSnapshot) IsPerTask() bool            { return p.BillingMode == "task" }
+func (p FZYVideoPriceSnapshot) RequiresOutputTokens() bool { return !p.IsPerSecond() && !p.IsPerTask() }
+
+func fixedVideoProviderCost(p FZYVideoPriceSnapshot) (float64, error) {
+	upstream, err := decimal.NewFromString(p.UpstreamPerTask)
+	if err != nil || !upstream.IsPositive() {
+		return 0, errors.New("video frozen provider price is invalid")
+	}
+	return upstream.Round(UsageBillingMonetaryScale).InexactFloat64(), nil
+}
 func (p FZYVideoPriceSnapshot) priceUnits(outputTokens, durationSeconds int) (decimal.Decimal, decimal.Decimal, error) {
+	if p.IsPerTask() {
+		reference := p.OfficialPerTask
+		if reference == "" {
+			reference = p.UpstreamPerTask
+		}
+		official, e1 := decimal.NewFromString(reference)
+		sale, e2 := decimal.NewFromString(p.SalePerTask)
+		if e1 != nil || e2 != nil || !official.IsPositive() || !sale.IsPositive() {
+			return decimal.Zero, decimal.Zero, errors.New("video frozen task price is invalid")
+		}
+		return official, sale, nil
+	}
 	if p.Model == "MiniMax-H3" {
 		return decimal.Zero, decimal.Zero, errors.New("provider video input usage is required")
 	}
@@ -179,6 +208,9 @@ func (p FZYVideoPriceSnapshot) ProviderCostForUsage(outputTokens, durationSecond
 	official, _, err := p.priceUnits(outputTokens, durationSeconds)
 	if err != nil {
 		return 0, err
+	}
+	if p.IsPerTask() {
+		return fixedVideoProviderCost(p)
 	}
 	discount, err := decimal.NewFromString(p.DiscountRate)
 	if err != nil || !discount.IsPositive() {
@@ -625,7 +657,12 @@ func FetchFZYVideoMarketplace(ctx context.Context, client *http.Client, marketpl
 		return nil, errors.New("provider API key is missing")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
+		client = &http.Client{
+			Timeout: 8 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	if marketplaceURL == "" {
 		marketplaceURL = fzyMarketplaceURL
@@ -680,7 +717,7 @@ func (s *OpenAIGatewayService) FZYVideoCatalog(ctx context.Context, account *Acc
 func ParseFZYVideoCatalogBundle(payload []byte, selectedModel string) (map[string]any, error) {
 	available := []string{}
 	models := []map[string]any{}
-	result := map[string]any{"source": fzyPricingSource, "fetched_at": time.Now().UTC().Format(time.RFC3339)}
+	result := map[string]any{"source": fzyPricingSource, "provider": "scenario-video", "fetched_at": time.Now().UTC().Format(time.RFC3339)}
 	for _, model := range []string{"doubao-seedance-1.5-pro", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "kling-v3", "kling-v3-omni", "MiniMax-H3", "tencent-mps-superres"} {
 		catalog, err := ParseFZYVideoCatalog(payload, model)
 		if err != nil {

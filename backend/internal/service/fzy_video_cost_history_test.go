@@ -16,7 +16,7 @@ type fzyCostHistoryStub struct {
 	samples []FZYVideoCostSample
 }
 
-func (r *fzyCostHistoryStub) ListFZYVideoCostSamples(_ context.Context, owner int64, _ string, limit int) ([]FZYVideoCostSample, error) {
+func (r *fzyCostHistoryStub) ListFZYVideoCostSamples(_ context.Context, owner, _ int64, _ string, limit int) ([]FZYVideoCostSample, error) {
 	r.owner = owner
 	if len(r.samples) > limit {
 		return r.samples[:limit], nil
@@ -94,7 +94,7 @@ func TestFZYDefaultsAndSecondsReferenceRemainDistinctFromHold(t *testing.T) {
 func TestFZYCostHistoryExposesOnlyAccountingFields(t *testing.T) {
 	repo := &fzyCostHistoryStub{samples: []FZYVideoCostSample{{Price: FZYVideoPriceSnapshot{Model: "doubao-seedance-2.0", SceneName: "private-provider", Currency: "CNY", Resolution: "720p", SalePerMillion: "secret-rate", MarkupRate: "1.15"}, RequestedSeconds: 10, ActualAmount: "12", CreatedAt: time.Now()}}}
 	s := &OpenAIGatewayService{usageBillingRepo: repo}
-	rows, err := s.FZYVideoCostHistory(context.Background(), 42, "doubao-seedance-2.0")
+	rows, err := s.FZYVideoCostHistory(context.Background(), 42, 24, "doubao-seedance-2.0")
 	require.NoError(t, err)
 	require.Equal(t, int64(42), repo.owner)
 	require.Equal(t, "requested", rows[0].DurationSource)
