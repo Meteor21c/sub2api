@@ -14,7 +14,6 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	"github.com/tidwall/gjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -1062,14 +1061,16 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 	return s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel)
 }
 
-// sseStreamErrorEventFailover 把上游 HTTP 200 + SSE 流体内的 event:error 帧转为
-// UpstreamFailoverError：尚未向客户端写出内容且错误类型为 overloaded_error 时按 529
-// 处理并触发账号侧副作用，其余按 403；同时登记 stream_error 运维记录。
+// sseStreamErrorEventFailover classifies and records an error received inside
+// an HTTP 200 stream. The handler can reschedule only before output is written.
 func (s *GatewayService) sseStreamErrorEventFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, rawData, model string, outputStarted bool) *UpstreamFailoverError {
-	body := []byte(rawData)
-	semanticStatus := http.StatusForbidden
-	if !outputStarted && gjson.GetBytes(body, "error.type").String() == "overloaded_error" {
-		semanticStatus = 529
+	failure := anthropicSSEFailover(rawData)
+	body := failure.ResponseBody
+	semanticStatus := failure.StatusCode
+	if outputStarted {
+		failure.NextAccountAction = NextAccountStop
+	}
+	if !outputStarted && (semanticStatus == 529 || semanticStatus == http.StatusTooManyRequests) && s.rateLimitService != nil {
 		syntheticResp := &http.Response{
 			StatusCode: semanticStatus,
 			Header:     resp.Header.Clone(),
@@ -1105,13 +1106,10 @@ func (s *GatewayService) sseStreamErrorEventFailover(ctx context.Context, c *gin
 	})
 
 	logger.LegacyPrintf("service.gateway",
-		"[Forward] SSE error event in stream: Account=%d(%s) RequestID=%s Body=%s",
+		"[Forward] SSE error event in stream: Account=%d(%s) RequestID=%s Status=%d Message=%s",
 		account.ID, account.Name, resp.Header.Get("x-request-id"),
-		truncateString(rawData, 1000),
+		semanticStatus, truncateString(upstreamMsg, 1000),
 	)
 
-	return &UpstreamFailoverError{
-		StatusCode:   semanticStatus,
-		ResponseBody: body,
-	}
+	return failure
 }

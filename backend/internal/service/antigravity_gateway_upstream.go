@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // ForwardUpstream 使用 base_url + /v1/messages + 双 header 认证透传上游 Claude 请求
@@ -108,6 +110,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var streamErr error
 
 	if claudeReq.Stream {
 		// 流式响应：透传
@@ -117,7 +120,13 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		c.Header("X-Accel-Buffering", "no")
 		c.Status(http.StatusOK)
 
-		streamRes := s.streamUpstreamResponse(c, resp, startTime)
+		streamRes, err := s.streamUpstreamResponse(c, resp, startTime)
+		if err != nil {
+			if streamRes == nil || !streamRes.usage.hasObservedTokens() {
+				return nil, err
+			}
+			streamErr = err
+		}
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
@@ -151,11 +160,11 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 		ClientDisconnect:              clientDisconnect,
 		UpstreamHeaders:               resp.Header,
 		Usage:                         *usage,
-	}, nil
+	}, streamErr
 }
 
 // streamUpstreamResponse 透传上游 SSE 流并提取 Claude usage
-func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp *http.Response, startTime time.Time) *antigravityStreamResult {
+func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp *http.Response, startTime time.Time) (*antigravityStreamResult, error) {
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 
@@ -234,6 +243,8 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 
 	flusher, _ := c.Writer.(http.Flusher)
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity upstream")
+	writerSizeBefore := c.Writer.Size()
+	var pendingErrorHeader string
 
 	for {
 		select {
@@ -242,21 +253,51 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
-				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}
+				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
 			}
 			if ev.err != nil {
 				if disconnect, handled := handleStreamReadError(ev.err, cw.Disconnected(), "antigravity upstream"); handled {
-					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: disconnect}
+					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: disconnect}, nil
 				}
 				logger.LegacyPrintf("service.antigravity_gateway", "Stream read error (antigravity upstream): %v", ev.err)
-				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}
+				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
 			}
 
 			lastDataAt = time.Now()
 
 			line := ev.line
+			if eventName, ok := extractOpenAISSEEventLine(line); ok && eventName == "error" && pendingErrorHeader == "" {
+				pendingErrorHeader = line + "\n"
+				continue
+			}
 			if data, ok := extractAnthropicSSEDataLine(line); ok {
+				eventName := ""
+				if pendingErrorHeader != "" {
+					eventName = "error"
+				}
+				if isAnthropicSSEError(eventName, data) {
+					failover := anthropicSSEFailover(data)
+					if failover.ShouldRetryNextAccount() && antigravityStreamMayFailover(c, writerSizeBefore, cw.Disconnected()) {
+						return nil, failover
+					}
+					kind := firstNonEmpty(gjson.Get(data, "error.type").String(), "upstream_error")
+					message := firstNonEmpty(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage([]byte(data))), "Upstream request failed")
+					if !cw.Disconnected() {
+						if c.Writer.Written() {
+							MarkOpsStreamFailure(c, kind, "", message, failover.StatusCode)
+						} else {
+							c.Writer.Header().Del("Content-Type")
+						}
+						MarkResponseCommitted(c)
+						writeGatewayErrorResponse(c, failover.StatusCode, kind, message)
+					}
+					return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, errors.New(message)
+				}
 				upstreamResponseModelObserverFromContext(c).ObserveAnthropic([]byte(strings.TrimSpace(data)))
+			}
+			if pendingErrorHeader != "" {
+				cw.Write([]byte(pendingErrorHeader))
+				pendingErrorHeader = ""
 			}
 
 			// 记录首 token 时间
@@ -278,10 +319,10 @@ func (s *AntigravityGatewayService) streamUpstreamResponse(c *gin.Context, resp 
 			}
 			if cw.Disconnected() {
 				logger.LegacyPrintf("service.antigravity_gateway", "Upstream timeout after client disconnect (antigravity upstream), returning collected usage")
-				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}
+				return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 			}
 			logger.LegacyPrintf("service.antigravity_gateway", "Stream data interval timeout (antigravity upstream)")
-			return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}
+			return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
 
 		case <-keepaliveCh:
 			if cw.Disconnected() {

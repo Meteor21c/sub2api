@@ -771,6 +771,16 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				if c.Writer.Written() || service.IsResponseCommitted(c) {
+					if stream && !failoverClientGone(c) && !service.IsResponseCommitted(c) {
+						status, message := mapGeminiUpstreamError(failoverErr.StatusCode)
+						c.SSEvent("", gin.H{"error": gin.H{
+							"code": status, "message": message, "status": googleapi.HTTPStatusToGoogleStatus(status),
+						}})
+						c.Writer.Flush()
+					}
+					return
+				}
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch failoverAction {
 				case FailoverContinue:
@@ -787,8 +797,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 					return
 				}
 			}
-			// 转发层已写出错误响应；客户端断开时转发层不写，响应未提交则标记 499。
-			failoverClientGone(c)
+			if !failoverClientGone(c) && !c.Writer.Written() && !service.IsResponseCommitted(c) {
+				googleError(c, http.StatusBadGateway, "Upstream request failed")
+			}
 			reqLog.Error("gemini.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			return
 		}

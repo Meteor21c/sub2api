@@ -254,8 +254,13 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	var firstTokenMs *int
 	var clientDisconnect bool
 	if input.RequestStream {
+		writerSizeBeforeStream := c.Writer.Size()
 		streamResult, err := s.handleStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account, input.StartTime, input.RequestModel)
 		if err != nil {
+			var eventErr *sseStreamErrorEventError
+			if errors.As(err, &eventErr) {
+				return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, eventErr.RawData, input.RequestModel, c.Writer.Size() != writerSizeBeforeStream)
+			}
 			// 流中断时保留已观测到的 usage 与错误一起返回，避免上游已计量的请求
 			// 完全漏记漏计费（issue #5148）。
 			if partial := partialStreamUsageResult(c, resp, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {
@@ -502,6 +507,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 	inPartialEvent := false
 	clientModel := compositeClientModel(ctx, "")
+	writerSizeBeforeStream := w.Size()
+	var eventName, eventHeader string
 
 	for {
 		select {
@@ -510,11 +517,14 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				queueBudget.release(len(ev.line))
 			}
 			if !ok {
-				if !clientDisconnected {
+				if !clientDisconnected && w.Written() {
 					// 兜底补刷，确保最后一个未以空行结尾的事件也能及时送达客户端。
 					flusher.Flush()
 				}
 				if !sawTerminalEvent {
+					if !clientDisconnected && w.Size() == writerSizeBeforeStream && ctx.Err() == nil && !usage.hasObservedTokens() && !inPartialEvent {
+						return nil, anthropicEmptyStreamFailover()
+					}
 					if clientDisconnected && streamInterval > 0 {
 						lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 						if time.Since(lastRead) >= streamInterval {
@@ -543,7 +553,31 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			}
 
 			line := ev.line
-			if data, ok := extractAnthropicSSEDataLine(line); ok {
+			if name, ok := extractOpenAISSEEventLine(line); ok {
+				eventName, eventHeader = strings.TrimSpace(name), line
+				inPartialEvent = true
+				if anthropicStreamEventIsTerminal(eventName, "") {
+					sawTerminalEvent = true
+				}
+				continue
+			}
+			data, hasData := extractAnthropicSSEDataLine(line)
+			if (hasData || line == "") && isAnthropicSSEError(eventName, data) {
+				if clientDisconnected {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
+				}
+				if w.Size() == writerSizeBeforeStream {
+					return nil, &sseStreamErrorEventError{RawData: data}
+				}
+				msg := firstNonEmpty(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage([]byte(data))), "Upstream stream error")
+				kind := firstNonEmpty(gjson.Get(data, "error.type").String(), "upstream_error")
+				MarkOpsStreamError(c, kind, msg, http.StatusBadGateway)
+				MarkResponseCommitted(c)
+				_, _ = io.WriteString(w, buildAnthropicStreamErrorSSE(kind, msg))
+				flusher.Flush()
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("upstream stream error: %s", msg)
+			}
+			if hasData {
 				trimmed := strings.TrimSpace(data)
 				observer.ObserveAnthropic([]byte(trimmed))
 				if anthropicStreamEventIsTerminal("", trimmed) {
@@ -554,14 +588,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					firstTokenMs = &ms
 				}
 				parseSSEUsagePassthrough(data, usage)
-			} else {
-				trimmed := strings.TrimSpace(line)
-				if strings.HasPrefix(trimmed, "event:") && anthropicStreamEventIsTerminal(strings.TrimSpace(strings.TrimPrefix(trimmed, "event:")), "") {
-					sawTerminalEvent = true
-				}
 			}
 
-			if data, ok := extractAnthropicSSEDataLine(line); ok && clientModel != "" && gjson.Get(data, "type").String() == "message_start" && gjson.Get(data, "message.model").Exists() {
+			if hasData && clientModel != "" && gjson.Get(data, "type").String() == "message_start" && gjson.Get(data, "message.model").Exists() {
 				if rewritten, err := sjson.Set(data, "message.model", clientModel); err == nil {
 					line = "data: " + rewritten
 				}
@@ -569,6 +598,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 
 			if !clientDisconnected {
 				restored := reverseToolNamesIfPresentString(c, line)
+				if eventHeader != "" && (hasData || line == "") {
+					restored = eventHeader + "\n" + restored
+					eventHeader = ""
+				}
 				if _, err := io.WriteString(w, restored); err != nil {
 					clientDisconnected = true
 					logger.LegacyPrintf("service.gateway", "[Anthropic passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
@@ -584,6 +617,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				} else {
 					inPartialEvent = true
 				}
+			}
+			if line == "" {
+				eventName, eventHeader = "", ""
 			}
 
 		case <-intervalCh:

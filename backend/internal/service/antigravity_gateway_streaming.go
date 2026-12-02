@@ -22,6 +22,48 @@ type antigravityStreamResult struct {
 	clientDisconnect bool // 客户端是否在流式传输过程中断开
 }
 
+func antigravityStreamMayFailover(c *gin.Context, writerSizeBefore int, clientDisconnected bool) bool {
+	return !clientDisconnected && c.Writer.Size() == writerSizeBefore &&
+		(c.Request == nil || c.Request.Context().Err() == nil && !geminiCachedContentBoundFromContext(c.Request.Context()))
+}
+
+func antigravityGeminiStreamSignal(line string) (geminiResponseSignal, bool) {
+	payload, ok := extractOpenAISSEDataLine(line)
+	if !ok {
+		return geminiResponseSignal{}, false
+	}
+	return detectGeminiResponseSignal([]byte(payload))
+}
+
+func antigravityBufferedStreamError(c *gin.Context, writerSizeBefore int, line string) error {
+	sig, ok := antigravityGeminiStreamSignal(line)
+	if !ok {
+		return nil
+	}
+	result := newGeminiStreamFailover(sig)
+	if !sig.retryableStreamError() || !antigravityStreamMayFailover(c, writerSizeBefore, false) {
+		result.NextAccountAction = NextAccountStop
+	}
+	return result
+}
+
+func markAntigravityStreamFailure(c *gin.Context, sig geminiResponseSignal) string {
+	message := firstNonEmpty(sanitizeUpstreamErrorMessage(sig.Message), "Upstream request failed")
+	if sig.Kind == geminiSignalPromptBlocked || sig.Kind == geminiSignalContentFilter {
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        "invalid_request_error",
+			Code:           sig.Reason,
+			Message:        message,
+			IntendedStatus: sig.Status,
+			RequestScoped:  true,
+		})
+		return message
+	}
+	setOpsUpstreamError(c, sig.Status, message, "")
+	MarkOpsStreamFailure(c, geminiSignalOpsErrorType(sig.Status), sig.Reason, message, sig.Status)
+	return message
+}
+
 func (s *AntigravityGatewayService) observeAntigravityGeminiSSELine(c *gin.Context, line string) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
@@ -114,7 +156,7 @@ func handleStreamReadError(err error, clientDisconnected bool, prefix string) (d
 	return false, false
 }
 
-func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time) (*antigravityStreamResult, error) {
+func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, classifyTextErrors bool) (*antigravityStreamResult, error) {
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
@@ -220,6 +262,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	lastDataAt := time.Now()
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity gemini")
+	writerSizeBefore := c.Writer.Size()
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false
@@ -233,6 +276,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	}
 
 	var needsEventSeparator bool
+	var pendingErrorHeader string
 	for {
 		select {
 		case ev, ok := <-events:
@@ -260,6 +304,10 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			line := ev.line
 			s.observeAntigravityGeminiSSELine(c, line)
 			trimmed := strings.TrimRight(line, "\r\n")
+			if eventName, ok := extractOpenAISSEEventLine(line); classifyTextErrors && ok && eventName == "error" && pendingErrorHeader == "" {
+				pendingErrorHeader = line + "\n"
+				continue
+			}
 			if strings.HasPrefix(trimmed, "data:") {
 				needsEventSeparator = false
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
@@ -272,6 +320,21 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				inner, parseErr := s.unwrapV1InternalResponse([]byte(payload))
 				if parseErr == nil && inner != nil {
 					payload = string(inner)
+				}
+
+				if classifyTextErrors {
+					if sig, ok := geminiStreamErrorSignal([]byte(payload)); ok {
+						if sig.retryableStreamError() && antigravityStreamMayFailover(c, writerSizeBefore, cw.Disconnected()) {
+							return nil, newGeminiStreamFailover(sig)
+						}
+						markAntigravityStreamFailure(c, sig)
+						cw.Fprintf("%sdata: %s\n\n", pendingErrorHeader, payload)
+						return &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, nil
+					}
+				}
+				if pendingErrorHeader != "" {
+					cw.Write([]byte(pendingErrorHeader))
+					pendingErrorHeader = ""
 				}
 
 				// 解析 usage
@@ -305,6 +368,11 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			}
 
 			// 保留透传帧的空行。重写的 data 帧已带分隔符，重复空行会破坏部分客户端的解析。
+			if pendingErrorHeader != "" {
+				cw.Write([]byte(pendingErrorHeader))
+				pendingErrorHeader = ""
+				needsEventSeparator = true
+			}
 			if trimmed == "" {
 				if needsEventSeparator {
 					cw.Fprintf("\n")
@@ -351,7 +419,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 
 // handleGeminiStreamToNonStreaming 读取上游流式响应，合并为非流式响应返回给客户端
 // Gemini 流式响应是增量的，需要累积所有 chunk 的内容
-func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Context, resp *http.Response, startTime time.Time) (*antigravityStreamResult, error) {
+func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Context, resp *http.Response, startTime time.Time, classifyTextErrors bool) (*antigravityStreamResult, error) {
 	if upstreamResponseModelObserverFromContext(c) == nil {
 		beginUpstreamResponseModelObservation(c)
 	}
@@ -369,6 +437,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（text、thinking、functionCall、inlineData 等）
+	writerSizeBefore := c.Writer.Size()
 
 	type scanEvent struct {
 		line string
@@ -443,6 +512,11 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 
 			line := ev.line
 			s.observeAntigravityGeminiSSELine(c, line)
+			if classifyTextErrors && last == nil {
+				if err := antigravityBufferedStreamError(c, writerSizeBefore, line); err != nil {
+					return nil, err
+				}
+			}
 			trimmed := strings.TrimRight(line, "\r\n")
 
 			if !strings.HasPrefix(trimmed, "data:") {
@@ -789,6 +863,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	var lastWithParts map[string]any
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
 	var meaningfulResponse bool
+	writerSizeBefore := c.Writer.Size()
 
 	type scanEvent struct {
 		line string
@@ -862,6 +937,11 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 			}
 
 			line := ev.line
+			if last == nil {
+				if err := antigravityBufferedStreamError(c, writerSizeBefore, line); err != nil {
+					return nil, nil, err
+				}
+			}
 			trimmed := strings.TrimRight(line, "\r\n")
 
 			if !strings.HasPrefix(trimmed, "data:") {
@@ -1098,6 +1178,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	lastDataAt := time.Now()
 
 	cw := newAntigravityClientWriter(c.Writer, flusher, "antigravity claude")
+	writerSizeBefore := c.Writer.Size()
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱
 	errorEventSent := false
@@ -1154,6 +1235,21 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 
 			lastDataAt = time.Now()
 			s.observeAntigravityGeminiSSELine(c, ev.line)
+
+			if sig, ok := antigravityGeminiStreamSignal(ev.line); ok {
+				if sig.retryableStreamError() && antigravityStreamMayFailover(c, writerSizeBefore, cw.Disconnected()) {
+					return nil, newGeminiStreamFailover(sig)
+				}
+				message := markAntigravityStreamFailure(c, sig)
+				if !cw.Disconnected() {
+					if !c.Writer.Written() {
+						c.Writer.Header().Del("Content-Type")
+					}
+					MarkResponseCommitted(c)
+					writeGatewayErrorResponse(c, sig.Status, geminiSignalOpsErrorType(sig.Status), message)
+				}
+				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, errors.New(message)
+			}
 
 			// 处理 SSE 行，转换为 Claude 格式
 			claudeEvents := processor.ProcessLine(strings.TrimRight(ev.line, "\r\n"))

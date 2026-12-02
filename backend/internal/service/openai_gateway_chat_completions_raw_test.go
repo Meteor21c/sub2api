@@ -741,6 +741,148 @@ func TestForwardAsRawChatCompletions_TruncatedStreamAfterOutputFailsRequest(t *t
 	require.Equal(t, opsProxyNameDirect, events[0].ProxyName)
 }
 
+func TestOpenAIChatUpstreamStreamErrorAcrossClientProtocols(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const model = "deepseek-v4-pro"
+	const content = `data: {"id":"chat_chunk","choices":[{"index":0,"delta":{"content":"partial answer"}}],"usage":{"prompt_tokens":11,"completion_tokens":3}}` + "\n\n"
+	const preamble = `data: {"id":"chat_chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}` + "\n\n"
+	for _, protocol := range []string{"chat", "responses", "messages"} {
+		t.Run(protocol, func(t *testing.T) {
+			for _, tc := range []struct {
+				name           string
+				prefix         string
+				errorFrame     string
+				wantFailover   bool
+				wantStatus     int
+				wantDiagnostic string
+			}{
+				{"body_only_rate_limit", "", `data: {"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"account rate limited"}}`, true, 0, ""},
+				{"quota_exhausted", "", `data: {"error":{"code":"insufficient_quota","message":"upstream quota exhausted"}}`, true, 0, ""},
+				{"named_overload", "", "event: error\n" + `data: {"error":{"type":"overloaded_error","message":"capacity exhausted"}}`, true, 0, ""},
+				{"after_role_preamble", preamble, `data: {"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"account rate limited"}}`, true, 0, ""},
+				{"role_preamble_then_eof", preamble, "", true, 0, ""},
+				{"request_error", "", `data: {"error":{"type":"invalid_request_error","message":"invalid input, please retry after fixing"}}`, false, 400, "invalid input"},
+				{"ambiguous_403", "", `data: {"error":{"type":"permission_error","status":403,"message":"access forbidden"}}`, false, 403, "access forbidden"},
+				{"policy_error", "", `data: {"error":{"code":"content_policy_violation","status":429,"message":"request rejected by content policy"}}`, false, 403, "content policy"},
+				{"after_output", content, "event: error\n" + `data: {"type":"error","error":{"status":503,"type":"server_error","message":"upstream unavailable"}}`, false, 200, "upstream unavailable"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					body := tc.prefix
+					if tc.errorFrame != "" {
+						body += tc.errorFrame + "\n\n" + "data: [DONE]\n\n"
+					}
+					resp := &http.Response{StatusCode: http.StatusOK,
+						Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:   io.NopCloser(strings.NewReader(body))}
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodPost, "/v1/"+protocol, nil)
+					svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+					account := rawChatCompletionsTestAccount()
+					var result *OpenAIForwardResult
+					var err error
+					switch protocol {
+					case "chat":
+						result, err = svc.streamRawChatCompletions(c, resp, account, model, model, model, nil, nil, time.Now(), 100)
+					case "responses":
+						result, err = svc.streamChatCompletionsAsResponses(c, resp, account, model, nil, nil, false, nil, model, model, nil, nil, time.Now())
+					case "messages":
+						result, err = svc.streamChatCompletionsAsAnthropic(c, resp, account, model, model, model, nil, nil, time.Now())
+					}
+					require.Error(t, err)
+					var failover *UpstreamFailoverError
+					if tc.wantFailover {
+						require.ErrorAs(t, err, &failover)
+						require.True(t, failover.ShouldRetryNextAccount())
+						require.Nil(t, result)
+						require.False(t, c.Writer.Written())
+						require.Empty(t, rec.Body.String())
+						return
+					}
+					require.False(t, errors.As(err, &failover))
+					require.NotNil(t, result)
+					require.Equal(t, tc.wantStatus, rec.Code)
+					wire := rec.Body.String()
+					require.Equal(t, 1, strings.Count(wire, tc.wantDiagnostic))
+					require.NotContains(t, wire, "[DONE]")
+					require.NotContains(t, wire, "response.completed")
+					require.NotContains(t, wire, "message_stop")
+					if tc.prefix != "" {
+						require.Contains(t, wire, "partial answer")
+						require.Equal(t, 11, result.Usage.InputTokens)
+						require.Equal(t, 3, result.Usage.OutputTokens)
+						if protocol == "responses" {
+							require.Contains(t, wire, "event: response.failed")
+						}
+						if protocol == "messages" {
+							require.Contains(t, wire, "event: error")
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestOpenAIResponsesAcceptsUntypedErrorEnvelopeAcrossClientProtocols(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, protocol := range []string{"responses", "responses-passthrough", "chat", "messages"} {
+		for _, tc := range []struct {
+			name         string
+			payload      string
+			failoverCode int
+		}{
+			{"rate_limit", `{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"account rate limited"}}`, http.StatusTooManyRequests},
+			{"quota_exhausted", `{"error":{"code":"insufficient_quota","message":"upstream quota exhausted"}}`, http.StatusTooManyRequests},
+			{"explicit_server_error", `{"error":{"type":"server_error","status":503,"message":"unavailable"}}`, http.StatusBadGateway},
+			{"invalid_request", `{"error":{"type":"invalid_request_error","message":"invalid input; please retry after fixing it"}}`, 0},
+			{"typed_policy_rejection", `{"type":"response.failed","response":{"error":{"code":"content_policy_violation","status":429,"message":"request rejected by content policy"}}}`, 0},
+		} {
+			t.Run(protocol+"/"+tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body: io.NopCloser(strings.NewReader("data: " + tc.payload + "\n\n"))}
+				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+				account := rawChatCompletionsTestAccount()
+				const model = "gpt-5.4"
+				var err error
+				switch protocol {
+				case "responses":
+					_, err = svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), model, model)
+				case "responses-passthrough":
+					_, err = svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), model, model)
+				case "chat":
+					_, err = svc.handleChatStreamingResponse(resp, c, account, model, model, model, time.Now(), 100)
+				case "messages":
+					_, err = svc.handleAnthropicStreamingResponse(resp, c, account, model, model, model, time.Now())
+				}
+				require.Error(t, err)
+				var failover *UpstreamFailoverError
+				if tc.failoverCode != 0 {
+					require.ErrorAs(t, err, &failover)
+					require.True(t, failover.ShouldRetryNextAccount())
+					require.Equal(t, tc.failoverCode, failover.StatusCode)
+					require.False(t, c.Writer.Written())
+					require.Empty(t, rec.Body.String())
+				} else {
+					require.False(t, errors.As(err, &failover))
+					require.NotContains(t, rec.Body.String(), "response.completed")
+					require.NotContains(t, rec.Body.String(), "message_stop")
+				}
+			})
+		}
+	}
+}
+
+func TestOpenAIUntypedEnvelopeRecognitionIgnoresToolData(t *testing.T) {
+	const data = `{"item":{"type":"function_call","arguments":"{\"error\":{\"message\":\"tool body\"}}"}}`
+	require.False(t, isOpenAIUntypedSSEErrorEnvelope([]byte(data)))
+	require.Equal(t, "response.output_item.added", effectiveOpenAISSEEventType([]byte(data), "response.output_item.added"))
+	require.Equal(t, data, openAICompatPayloadWithEventType(data, ""))
+}
+
 // 截断 failover 事件必须带上本次传输真实使用的托管代理快照。
 func TestForwardAsRawChatCompletions_TruncationFailoverAttributesManagedProxy(t *testing.T) {
 	gin.SetMode(gin.TestMode)

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -184,8 +185,11 @@ func TestHandleStreamingResponse_EmptyStream(t *testing.T) {
 	result, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
 	_ = pr.Close()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "missing terminal event")
-	require.NotNil(t, result)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Contains(t, string(failover.ResponseBody), "before producing a response")
+	require.Nil(t, result)
+	require.False(t, c.Writer.Written())
 }
 
 func TestHandleStreamingResponse_SpecialCharactersInJSON(t *testing.T) {
@@ -411,7 +415,7 @@ func TestHandleStreamingResponse_SSEErrorEvent_ReturnsTypedErrorWithRawData(t *t
 
 	go func() {
 		defer func() { _ = pw.Close() }()
-		_, _ = pw.Write([]byte("event: error\ndata: " + errorJSON + "\n\n"))
+		_, _ = pw.Write([]byte("data: " + errorJSON + "\n\n"))
 	}()
 
 	result, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
@@ -424,6 +428,7 @@ func TestHandleStreamingResponse_SSEErrorEvent_ReturnsTypedErrorWithRawData(t *t
 	var sseErr *sseStreamErrorEventError
 	require.True(t, errors.As(err, &sseErr), "SSE event:error 必须包成 *sseStreamErrorEventError，期望: %v", err)
 	require.Equal(t, errorJSON, sseErr.RawData)
+	require.Empty(t, rec.Body.String())
 
 	// 字符串兼容：保留与旧实现一致的 "have error in stream"，避免破坏依赖该字符串的日志检索
 	require.Equal(t, "have error in stream", err.Error())
@@ -431,6 +436,30 @@ func TestHandleStreamingResponse_SSEErrorEvent_ReturnsTypedErrorWithRawData(t *t
 	// 在 Forward 主流程中调用方依赖 ExtractUpstreamErrorMessage 从 RawData 解析出 message
 	extracted := ExtractUpstreamErrorMessage([]byte(sseErr.RawData))
 	require.Equal(t, "Anthropic upstream is overloaded", extracted)
+}
+
+func TestAnthropicStreamFailoverOnlyRetriesUpstreamFailures(t *testing.T) {
+	const proxyError = `{"type":"error","error":{"type":"upstream_error","message":"Upstream access forbidden"}}`
+	const permissionError = `{"type":"error","error":{"type":"permission_error","message":"Upstream access forbidden"}}`
+	const moderationError = `{"type":"error","error":{"type":"api_error","code":"content_policy_violation"}}`
+	require.True(t, anthropicSSEFailover(proxyError).ShouldRetryNextAccount())
+	require.False(t, anthropicSSEFailover(permissionError).ShouldRetryNextAccount())
+	require.False(t, anthropicSSEFailover(moderationError).ShouldRetryNextAccount())
+}
+
+func TestAnthropicPassthrough_FirstErrorDoesNotCommitHeaders(t *testing.T) {
+	for _, prefix := range []string{"", "event: error\n"} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		payload := prefix + `data: {"type":"error","error":{"type":"overloaded_error","message":"try again"}}` + "\n\n"
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload))}
+		result, err := newMinimalGatewayService().handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model")
+		var streamErr *sseStreamErrorEventError
+		require.ErrorAs(t, err, &streamErr)
+		require.Nil(t, result)
+		require.False(t, c.Writer.Written())
+	}
 }
 
 // 边界用例：上游只发了 event: error 而没有 data 行。RawData 为空，
@@ -460,10 +489,7 @@ func TestHandleStreamingResponse_SSEErrorEvent_EmptyDataLine(t *testing.T) {
 	require.Equal(t, "", sseErr.RawData)
 }
 
-// 对抗用例：上游先发 message_start 再发 event:error，模拟"流已开始写客户端"+SSE error 帧。
-// 这是 ping 放大场景的服务侧近似（c.Writer 已被写后才出现 error）。
-// 必须仍然返回 *sseStreamErrorEventError 且 RawData 包含真实错误体，
-// 让 Forward 调用方能正确补全 ResponseBody 与 ops 事件。
+// A late upstream error terminates the current stream and returns its usage.
 func TestHandleStreamingResponse_SSEErrorEvent_AfterPartialStreamOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newMinimalGatewayService()
@@ -485,17 +511,16 @@ func TestHandleStreamingResponse_SSEErrorEvent_AfterPartialStreamOutput(t *testi
 		_, _ = pw.Write([]byte("event: error\ndata: " + errorJSON + "\n\n"))
 	}()
 
-	_, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
+	result, err := svc.handleStreamingResponse(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
 	_ = pr.Close()
 
 	require.Error(t, err)
-	var sseErr *sseStreamErrorEventError
-	require.True(t, errors.As(err, &sseErr), "已发数据后再来的 SSE event:error 必须仍包成 typed error，期望: %v", err)
-	require.Equal(t, errorJSON, sseErr.RawData)
-
-	// c.Writer 必定已被写过（message_start 已转发）— 这是 handler 838 行 streamStarted 守卫触发的条件，
-	// 修复前/后均会让 handler 直接走 handleFailoverExhausted 而非切账号；不变。
-	require.Greater(t, rec.Body.Len(), 0, "message_start 应被转发到客户端")
+	var failover *UpstreamFailoverError
+	require.False(t, errors.As(err, &failover))
+	require.NotNil(t, result)
+	require.Equal(t, 5, result.usage.InputTokens)
+	require.Equal(t, 1, strings.Count(rec.Body.String(), "event: error"))
+	require.Contains(t, rec.Body.String(), "Rate limited")
 	require.Contains(t, rec.Body.String(), "message_start")
 }
 

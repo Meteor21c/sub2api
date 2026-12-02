@@ -343,6 +343,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	writerSizeBefore := c.Writer.Size()
 	session.preContentKeepaliveSent = IsResponseCommitted(c) && c.Writer.Written()
 	session.preContentKeepaliveInterval = interval
 	events, stopScanner, maxLineSize, queueBudget := s.startAntigravityCompatScanner(resp.Body)
@@ -402,6 +403,25 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 			}
 			resetAntigravityCompatTimer(timeoutTimer, timeout)
 			s.observeAntigravityGeminiSSELine(c, event.line)
+			if sig, ok := antigravityGeminiStreamSignal(event.line); ok {
+				result := session.collectResult(writer.Disconnected())
+				if sig.retryableStreamError() && !session.hasMeaningfulData() && !session.preContentKeepaliveSent &&
+					result.usage.OutputTokens == 0 && result.usage.ImageOutputTokens == 0 &&
+					antigravityStreamMayFailover(c, writerSizeBefore, writer.Disconnected()) {
+					return nil, newGeminiStreamFailover(sig)
+				}
+				message := markAntigravityStreamFailure(c, sig)
+				if !c.Writer.Written() && !writer.Disconnected() {
+					return result, s.writeAntigravityCompatError(c, sig.Status, geminiSignalOpsErrorType(sig.Status), message)
+				}
+				if !writer.Disconnected() {
+					writeAntigravityCompatStreamError(c, adapter, writer, message)
+					if sig.retryableStreamError() && !session.hasMeaningfulData() {
+						return result, newAntigravityCompatCommittedNoContentError(message)
+					}
+				}
+				return result, errors.New(message)
+			}
 			session.consume(event.line)
 
 		case <-timeoutCh:

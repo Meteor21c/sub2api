@@ -220,6 +220,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		}
 	} else {
 		result, handleErr = s.handleCCBufferedFromAnthropic(resp, c, originalModel, mappedModel, reasoningEffort, startTime)
+		if retry := anthropicCompatEarlyFailover(handleErr, result != nil); retry != nil {
+			return nil, retry
+		}
 	}
 
 	return result, handleErr
@@ -272,24 +275,16 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	var usage ClaudeUsage
 	streamStatus := &anthropicCompatStream{body: resp.Body}
 
+	var eventType string
 	for scanner.Scan() {
 		line := scanner.Text()
-		// SSE 规范允许 `event:xxx`（冒号后无空格）：Kimi 等 Anthropic 兼容上游
-		// 返回紧凑格式，严格匹配 "event: " 会丢弃全部事件（#4653 同根因）。
-		if _, ok := extractOpenAISSEEventLine(line); !ok {
-			continue
-		}
-
-		if !scanner.Scan() {
-			break
-		}
-		payload, ok := extractOpenAISSEDataLine(scanner.Text())
+		payload, ok := anthropicSSEData(line, &eventType)
 		if !ok {
 			continue
 		}
 
 		var event apicompat.AnthropicStreamEvent
-		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		if err := decodeAnthropicSSEEvent(eventType, string(payload), &event); err != nil {
 			continue
 		}
 
@@ -344,6 +339,9 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	streamStatus.readErr = scanner.Err()
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
+		if retry := anthropicCompatEarlyFailover(failure.err, c.Writer.Written() || usage.hasObservedTokens()); retry != nil {
+			return nil, retry
+		}
 		writeGatewayCCError(c, http.StatusBadGateway, "server_error", failure.message)
 		return &ForwardResult{
 			UpstreamResponseModel:         observer.Model(),
@@ -521,21 +519,13 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		c.Writer.Flush()
 	}
 
+	var eventType string
 	for {
 		line, ok := stream.nextLine()
 		if !ok {
 			break
 		}
-		// 与缓冲路径一致：接受 SSE 紧凑格式（冒号后无空格，#4653 同根因）。
-		if _, ok := extractOpenAISSEEventLine(line); !ok {
-			continue
-		}
-
-		dataLine, ok := stream.nextLine()
-		if !ok {
-			break
-		}
-		payload, ok := extractOpenAISSEDataLine(dataLine)
+		payload, ok := anthropicSSEData(line, &eventType)
 		if !ok {
 			continue
 		}
@@ -549,7 +539,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		}
 		for _, payload := range restored[:n] {
 			var event apicompat.AnthropicStreamEvent
-			if err := json.Unmarshal(payload, &event); err != nil {
+			if err := decodeAnthropicSSEEvent(eventType, string(payload), &event); err != nil {
 				continue
 			}
 

@@ -774,6 +774,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	w := c.Writer
+	writerSizeBeforeStream := w.Size()
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		return nil, errors.New("streaming not supported")
@@ -928,7 +929,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 		}
 
-		if eventName == "error" {
+		if isAnthropicSSEError(eventName, dataLine) {
 			return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
 		}
 
@@ -1163,6 +1164,9 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				// 上游完成，返回结果
 				flushCarry()
 				if !sawTerminalEvent {
+					if !clientDisconnected && w.Size() == writerSizeBeforeStream && ctx.Err() == nil && !usage.hasObservedTokens() && len(pendingEventLines) == 0 {
+						return nil, anthropicEmptyStreamFailover()
+					}
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, fmt.Errorf("stream usage incomplete: missing terminal event")
 				}
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
@@ -1194,7 +1198,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				// 默认 *net.OpError 的 Error() 会泄露内部 IP/端口和上游地址。完整 ev.err
 				// 仅在下方 LegacyPrintf 内部日志中保留供运维诊断。
 				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(ev.err)
-				if !c.Writer.Written() {
+				if w.Size() == writerSizeBeforeStream && ctx.Err() == nil && !usage.hasObservedTokens() {
 					logger.LegacyPrintf("service.gateway", "Upstream stream read error before any client output (account=%d), failing over: %v", account.ID, ev.err)
 					body, _ := json.Marshal(map[string]any{
 						"type": "error",
@@ -1229,6 +1233,15 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 					}
 					flushCarry()
+					var streamErr *sseStreamErrorEventError
+					if errors.As(err, &streamErr) && c.Writer.Size() != writerSizeBeforeStream {
+						msg := firstNonEmpty(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage([]byte(streamErr.RawData))), "Upstream stream error")
+						kind := firstNonEmpty(gjson.Get(streamErr.RawData, "error.type").String(), "upstream_error")
+						MarkOpsStreamError(c, kind, msg, http.StatusBadGateway)
+						MarkResponseCommitted(c)
+						sendErrorEvent(kind, msg)
+						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("upstream stream error: %s", msg)
+					}
 					return nil, err
 				}
 

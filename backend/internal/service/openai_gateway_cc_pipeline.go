@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -284,12 +285,30 @@ type ccStreamScanState struct {
 	Usage OpenAIUsage
 	// FirstTokenMs 为首个实际输出 chunk（排除 usage-only chunk）的到达时延。
 	FirstTokenMs *int
-	// SawDone 表示上游发出了 [DONE] 哨兵。
-	SawDone bool
+	Terminal     openAIRawStreamTerminalState
 	// Err 为 scanner 读错误（客户端 context 取消不属于此类，会原样带出）。
 	// 非 nil 时调用方必须跳过 finalize 并返回 usage-incomplete 错误，避免
 	// 把上游截断伪装成正常收尾。
-	Err error
+	Err          error
+	ErrorPayload []byte
+}
+
+func isCCStreamErrorEvent(event string) bool {
+	return event == "error" || event == "response.failed"
+}
+
+func ccStreamErrorPayload(event, payload string) []byte {
+	if !isCCStreamErrorEvent(event) && !isCCStreamErrorEvent(gjson.Get(payload, "type").String()) {
+		if errValue := gjson.Get(payload, "error"); !errValue.IsObject() && (errValue.Type != gjson.String || strings.TrimSpace(errValue.String()) == "") {
+			return nil
+		}
+	}
+	if !gjson.Valid(payload) {
+		// A declared error still ends the stream, but malformed data cannot
+		// establish that another account should receive the request.
+		return []byte("{}")
+	}
+	return []byte(payload)
 }
 
 // scanCCStream 驱动两条 CC 回退路径共享的 SSE 读循环：提取 data 行、在 [DONE]
@@ -305,10 +324,18 @@ func (s *OpenAIGatewayService) scanCCStream(
 	emit func(*apicompat.ChatCompletionsChunk),
 ) ccStreamScanState {
 	var st ccStreamScanState
+	eventName := ""
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
+		if event, ok := extractOpenAISSEEventLine(line); ok {
+			eventName = event
+			continue
+		}
+		if line == "" {
+			eventName = ""
+		}
 		payload, ok := extractOpenAISSEDataLine(line)
 		if !ok {
 			continue
@@ -317,8 +344,8 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if payload == "" {
 			continue
 		}
+		st.Terminal.ObserveDataLine(payload)
 		if payload == "[DONE]" {
-			st.SawDone = true
 			break
 		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
@@ -330,6 +357,9 @@ func (s *OpenAIGatewayService) scanCCStream(
 
 		if u := extractCCStreamUsage(payload); u != nil {
 			st.Usage = *u
+		}
+		if st.ErrorPayload = ccStreamErrorPayload(eventName, payload); st.ErrorPayload != nil {
+			break
 		}
 
 		var chunk apicompat.ChatCompletionsChunk
@@ -357,6 +387,105 @@ func (s *OpenAIGatewayService) scanCCStream(
 		st.Err = err
 	}
 	return st
+}
+
+// handleCCStreamFailure is used by all three clients of an upstream Chat
+// Completions stream. It decides failover before the caller writes an error.
+func (s *OpenAIGatewayService) handleCCStreamFailure(
+	c *gin.Context,
+	account *Account,
+	result *OpenAIForwardResult,
+	payload []byte,
+	writeFailure func(status int, errorType, code, message string),
+) (*OpenAIForwardResult, error) {
+	message := extractOpenAISSEErrorMessage(payload)
+	if raw := gjson.GetBytes(payload, "error"); message == "" && raw.Type == gjson.String {
+		message = sanitizeUpstreamErrorMessage(raw.String())
+	}
+	message = firstNonEmpty(message, "Upstream Chat Completions stream failed")
+	status := openAIStreamFailedEventSemanticStatus(payload, message)
+	errorType := firstNonEmpty(gjson.GetBytes(payload, "error.type").String(), gjson.GetBytes(payload, "response.error.type").String(), "upstream_error")
+	code := openAIStreamFailedEventErrorCode(payload)
+	if code == "" {
+		code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "code").String()))
+	}
+	policyRejected := isGrokContentPolicyRejection(http.StatusForbidden, payload)
+	if hit, policyCode, policyMessage := detectOpenAICyberPolicy(payload); hit {
+		policyRejected = true
+		MarkOpsCyberPolicy(c, CyberPolicyMark{
+			Code: policyCode, Message: policyMessage, Body: truncateString(string(payload), 4096),
+			UpstreamStatus: http.StatusOK, UpstreamInTok: result.Usage.InputTokens, UpstreamOutTok: result.Usage.OutputTokens,
+		})
+	}
+	if policyRejected {
+		status = http.StatusForbidden
+	} else if ccStreamAccountFailure(payload, message, status, errorType, code) {
+		// This includes already-observed chargeable usage even if the output
+		// buffer has not yet flushed. Do not rebill that attempt on another key.
+		if ccStreamMayFailover(c, account, result) {
+			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, result.RequestID, payload, message, result.UpstreamModel, result.UpstreamHeaders)
+		}
+	}
+	s.recordOpenAIStreamUpstreamError(c, account, false, result.RequestID, "stream_failed", payload, message)
+	if !result.ClientDisconnect && c.Request.Context().Err() == nil {
+		MarkResponseCommitted(c)
+		MarkOpsStreamError(c, errorType, message, status)
+		writeFailure(mapUpstreamStatusCode(status), errorType, code, message)
+	}
+	return result, fmt.Errorf("upstream Chat Completions stream failed: %s", message)
+}
+
+func ccStreamMayFailover(c *gin.Context, account *Account, result *OpenAIForwardResult) bool {
+	return account != nil && !result.ClientDisconnect && c.Request.Context().Err() == nil &&
+		!c.Writer.Written() && !IsResponseCommitted(c) && !openAIUsageHasTokens(&result.Usage)
+}
+
+func ccStreamReadFailure(c *gin.Context, account *Account, result *OpenAIForwardResult, scan ccStreamScanState) (*OpenAIForwardResult, error) {
+	if ccStreamMayFailover(c, account, result) &&
+		!errors.Is(scan.Err, context.Canceled) && !errors.Is(scan.Err, context.DeadlineExceeded) &&
+		(scan.Err != nil || !scan.Terminal.Terminated()) {
+		cause := scan.Err
+		if cause == nil {
+			cause = ErrOpenAIUpstreamStreamTruncated
+		}
+		return nil, newOpenAIRawStreamTruncatedFailoverError(c, account, result.RequestID, cause)
+	}
+	if scan.Err != nil {
+		return result, fmt.Errorf("stream usage incomplete: %w", scan.Err)
+	}
+	return nil, nil
+}
+
+func ccStreamAccountFailure(payload []byte, message string, status int, errorType, code string) bool {
+	switch strings.ToLower(strings.TrimSpace(errorType)) {
+	case "invalid_request_error", "bad_request", "validation_error":
+		return false
+	}
+	switch code {
+	case "invalid_request", "invalid_request_error", "invalid_argument", "model_not_found", "unsupported_model":
+		return false
+	}
+	switch status {
+	case http.StatusBadRequest, http.StatusForbidden:
+		return status == http.StatusForbidden && openAIStream403AccountFailure(payload, message)
+	case http.StatusUnauthorized, http.StatusTooManyRequests, 529, http.StatusServiceUnavailable:
+		return true
+	}
+	if openAIStreamCredentialAuthFailure(payload) {
+		return true
+	}
+	if openAIStreamExplicitServerFailure(payload) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(errorType)) {
+	case "server_error", "internal_server_error", "overloaded_error", "service_unavailable":
+		return true
+	}
+	switch code {
+	case "server_error", "internal_server_error", "overloaded_error", "service_unavailable", "rate_limit_exceeded":
+		return true
+	}
+	return false
 }
 
 // logCCStreamMissingDoneSentinel 记录"上游未发 [DONE] 哨兵即结束"的 debug 日志。

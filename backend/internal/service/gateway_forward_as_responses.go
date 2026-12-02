@@ -227,6 +227,9 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 	} else {
 		result, handleErr = s.handleResponsesBufferedStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
+		if retry := anthropicCompatEarlyFailover(handleErr, result != nil); retry != nil {
+			return nil, retry
+		}
 	}
 
 	return result, handleErr
@@ -475,25 +478,16 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	var usage ClaudeUsage
 	streamStatus := &anthropicCompatStream{body: resp.Body}
 
+	var eventType string
 	for scanner.Scan() {
 		line := scanner.Text()
-		eventType, ok := parseAnthropicSSEField(line, "event")
-		if !ok {
-			continue
-		}
-
-		// Read the data line
-		if !scanner.Scan() {
-			break
-		}
-		dataLine := scanner.Text()
-		payload, ok := parseAnthropicSSEField(dataLine, "data")
+		payload, ok := anthropicSSEData(line, &eventType)
 		if !ok {
 			continue
 		}
 
 		var event apicompat.AnthropicStreamEvent
-		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		if err := decodeAnthropicSSEEvent(eventType, string(payload), &event); err != nil {
 			logger.L().Warn("forward_as_responses buffered: failed to parse event",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -557,6 +551,9 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	streamStatus.readErr = scanner.Err()
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
+		if retry := anthropicCompatEarlyFailover(failure.err, c.Writer.Written() || usage.hasObservedTokens()); retry != nil {
+			return nil, retry
+		}
 		writeResponsesError(c, http.StatusBadGateway, "server_error", failure.message)
 		return &ForwardResult{
 			UpstreamResponseModel:         observer.Model(),
@@ -755,22 +752,13 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	}
 
 	// Read Anthropic SSE events
+	var eventType string
 	for {
 		line, ok := stream.nextLine()
 		if !ok {
 			break
 		}
-		eventType, ok := parseAnthropicSSEField(line, "event")
-		if !ok {
-			continue
-		}
-
-		// Read data line
-		dataLine, ok := stream.nextLine()
-		if !ok {
-			break
-		}
-		payload, ok := parseAnthropicSSEField(dataLine, "data")
+		payload, ok := anthropicSSEData(line, &eventType)
 		if !ok {
 			continue
 		}
@@ -784,7 +772,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		}
 		for _, payload := range restored[:n] {
 			var event apicompat.AnthropicStreamEvent
-			if err := json.Unmarshal(payload, &event); err != nil {
+			if err := decodeAnthropicSSEEvent(eventType, string(payload), &event); err != nil {
 				logger.L().Warn("forward_as_responses stream: failed to parse event",
 					zap.Error(err),
 					zap.String("request_id", requestID),

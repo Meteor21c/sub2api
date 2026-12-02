@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 // geminiResponseSignalKind 区分 Gemini 2xx 响应事件里携带的带内信号。
-// 这些信号都承载在 HTTP 2xx 之上，客户端字节原样透传，只影响 ops 记录。
+// 这些信号都承载在 HTTP 2xx 之上；可重试的前置流错误也会参与账号故障切换。
 // 数值越大优先级越高：同一响应出现多个信号时只登记优先级最高的一个。
 type geminiResponseSignalKind int
 
@@ -37,7 +38,8 @@ type geminiResponseSignal struct {
 	// Status 是该信号的语义 HTTP 状态：内容策略类固定 400，错误信封取 error.code，空响应 502。
 	Status int
 	// Detail 是错误信封原文（已截断），仅 geminiSignalError 填写。
-	Detail string
+	Detail          string
+	streamRetryable bool
 }
 
 const (
@@ -74,7 +76,8 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 
 	if errObj := gjson.GetBytes(payload, "error"); errObj.Exists() && errObj.IsObject() {
 		googleStatus := strings.ToUpper(strings.TrimSpace(errObj.Get("status").String()))
-		status := int(errObj.Get("code").Int())
+		explicitCode := errObj.Get("code").Int()
+		status := int(explicitCode)
 		if status < 400 || status > 599 {
 			status = geminiGoogleStatusToHTTPStatus(googleStatus)
 		}
@@ -86,12 +89,22 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 		if reason == "" {
 			reason = "UPSTREAM_ERROR"
 		}
+		blockReason := strings.ToUpper(strings.TrimSpace(gjson.GetBytes(payload, "promptFeedback.blockReason").String()))
+		finishReason := strings.ToUpper(strings.TrimSpace(geminiPrimaryCandidate(payload).Get("finishReason").String()))
+		policyBlocked := blockReason != "" && blockReason != "BLOCKED_REASON_UNSPECIFIED" || isGeminiContentFilterFinishReason(finishReason)
+		producedOutput := gjson.GetBytes(payload, "usageMetadata.candidatesTokenCount").Int() > 0 ||
+			gjson.GetBytes(payload, "usageMetadata.thoughtsTokenCount").Int() > 0
+		gjson.GetBytes(payload, "candidates").ForEach(func(_, candidate gjson.Result) bool {
+			producedOutput = producedOutput || candidate.Get("content.parts.#").Int() > 0
+			return !producedOutput
+		})
 		return geminiResponseSignal{
-			Kind:    geminiSignalError,
-			Reason:  reason,
-			Message: message,
-			Status:  status,
-			Detail:  truncateString(string(payload), 2048),
+			Kind:            geminiSignalError,
+			Reason:          reason,
+			Message:         message,
+			Status:          status,
+			Detail:          truncateString(string(payload), 2048),
+			streamRetryable: !policyBlocked && !producedOutput && isRetryableGeminiStreamStatus(status, googleStatus, explicitCode),
 		}, true
 	}
 
@@ -123,6 +136,45 @@ func detectGeminiResponseSignal(payload []byte) (geminiResponseSignal, bool) {
 		Message: fmt.Sprintf("Gemini content policy stop (finishReason=%s): %s", finishReason, detail),
 		Status:  http.StatusBadRequest,
 	}, true
+}
+
+// The stream error body can carry a request or policy failure despite HTTP 200.
+// Only explicit provider capacity/transport statuses are eligible for replay.
+func isRetryableGeminiStreamStatus(status int, googleStatus string, explicitCode int64) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	default:
+		return false
+	}
+	switch googleStatus {
+	case "RESOURCE_EXHAUSTED", "INTERNAL", "UNAVAILABLE", "DEADLINE_EXCEEDED":
+		return true
+	case "":
+		return explicitCode == int64(status)
+	default:
+		return false
+	}
+}
+
+func geminiStreamErrorSignal(raw []byte) (geminiResponseSignal, bool) {
+	if !bytes.Contains(raw, []byte(`"error"`)) {
+		return geminiResponseSignal{}, false
+	}
+	signal, _ := detectGeminiResponseSignal(raw)
+	return signal, signal.Kind == geminiSignalError
+}
+
+func (sig geminiResponseSignal) retryableStreamError() bool {
+	return sig.Kind == geminiSignalError && sig.streamRetryable
+}
+
+func newGeminiStreamFailover(sig geminiResponseSignal) *UpstreamFailoverError {
+	message := truncateString(sanitizeUpstreamErrorMessage(sig.Message), 512)
+	body, _ := json.Marshal(map[string]any{"error": map[string]any{
+		"code": sig.Status, "status": sig.Reason, "message": message,
+	}})
+	return &UpstreamFailoverError{StatusCode: sig.Status, ResponseBody: body}
 }
 
 // geminiPrimaryCandidate 返回首候选：index 缺省或为 0 的候选。多候选流里其它 index 的候选不参与判定。

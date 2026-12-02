@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -329,14 +330,17 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	}
 	scanner := s.newUpstreamSSEScanner(&flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient})
 	pendingLines := make([]string, 0, 8)
+	preamblePending := false
 	refusalDetector := newOpenAIChatSilentRefusalDetector(requestBodyLen)
 	var terminal openAIRawStreamTerminalState
+	var errorPayload []byte
+	errorEvent := ""
 
 	writeLine := func(line string) {
 		if clientDisconnected {
 			return
 		}
-		if !clientOutputStarted && !refusalDetector.ShouldReleaseClientOutput() {
+		if !clientOutputStarted && (preamblePending || !refusalDetector.ShouldReleaseClientOutput()) {
 			pendingLines = append(pendingLines, line)
 			return
 		}
@@ -366,21 +370,33 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 	for scanner.Scan() {
 		line := scanner.Text()
+		if event, ok := extractOpenAISSEEventLine(line); ok && isCCStreamErrorEvent(event) {
+			// Wait for the error payload before committing any part of the frame.
+			errorEvent = event
+			continue
+		}
 		refusalDetector.ObserveSSELine(line)
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
 			trimmedPayload := strings.TrimSpace(payload)
 			terminal.ObserveDataLine(trimmedPayload)
+			preamblePending = !clientOutputStarted && !terminal.Terminated() && isOpenAIChatRoleOnlyPreamble(payload)
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
 				usageOnlyChunk := isOpenAIChatUsageOnlyStreamChunk(payload)
 				if u := extractCCStreamUsage(payload); u != nil {
 					usage = *u
 				}
-				if firstTokenMs == nil && !usageOnlyChunk {
+				if errorPayload = ccStreamErrorPayload(errorEvent, trimmedPayload); errorPayload != nil {
+					break
+				}
+				if firstTokenMs == nil && !usageOnlyChunk && !preamblePending {
 					elapsed := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &elapsed
 				}
 			}
+		}
+		if line == "" {
+			errorEvent = ""
 		}
 		line = applyRawChatCompletionsReasoningCompatSSELine(account, line)
 		line = stripEmptyChatToolCallIdentityFromSSELine(line)
@@ -408,7 +424,25 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			Stream:                        true,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
+			ClientDisconnect:              clientDisconnected,
 		}
+	}
+
+	if errorPayload != nil {
+		return s.handleCCStreamFailure(c, account, resultWithUsage(), errorPayload, func(status int, errorType, code, message string) {
+			errBody := gin.H{"type": errorType, "message": message}
+			if code != "" {
+				errBody["code"] = code
+			}
+			body := gin.H{"error": errBody}
+			if !c.Writer.Written() {
+				c.JSON(status, body)
+				return
+			}
+			payload, _ := json.Marshal(body)
+			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+			c.Writer.Flush()
+		})
 	}
 
 	scanErr := scanner.Err()
@@ -485,6 +519,32 @@ func ensureOpenAIChatStreamUsage(body []byte) ([]byte, error) {
 		return body, err
 	}
 	return updated, nil
+}
+
+// Role-only chunks carry an upstream response ID but no generated output.
+// Delay this preamble so a following failure can safely select another account.
+func isOpenAIChatRoleOnlyPreamble(payload string) bool {
+	choices := gjson.Get(payload, "choices").Array()
+	if len(choices) == 0 {
+		return false
+	}
+	for _, choice := range choices {
+		delta := choice.Get("delta")
+		if delta.Get("role").String() != "assistant" {
+			return false
+		}
+		preambleOnly := true
+		delta.ForEach(func(key, value gjson.Result) bool {
+			preambleOnly = key.String() == "role" || value.Type == gjson.Null ||
+				(value.Type == gjson.String && value.String() == "") ||
+				(value.IsArray() && len(value.Array()) == 0)
+			return preambleOnly
+		})
+		if !preambleOnly {
+			return false
+		}
+	}
+	return true
 }
 
 func isOpenAIChatUsageOnlyStreamChunk(payload string) bool {

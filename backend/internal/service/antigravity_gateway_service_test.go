@@ -1233,7 +1233,8 @@ func TestStreamUpstreamResponse_UsageAndFirstToken(t *testing.T) {
 	}()
 
 	start := time.Now().Add(-10 * time.Millisecond)
-	result := svc.streamUpstreamResponse(c, resp, start)
+	result, err := svc.streamUpstreamResponse(c, resp, start)
+	require.NoError(t, err)
 	_ = pr.Close()
 
 	require.NotNil(t, result)
@@ -1279,7 +1280,8 @@ func TestStreamUpstreamResponse_NormalComplete(t *testing.T) {
 		fmt.Fprintln(pw, "")
 	}()
 
-	result := svc.streamUpstreamResponse(c, resp, time.Now())
+	result, err := svc.streamUpstreamResponse(c, resp, time.Now())
+	require.NoError(t, err)
 	_ = pr.Close()
 
 	require.NotNil(t, result)
@@ -1293,6 +1295,138 @@ func TestStreamUpstreamResponse_NormalComplete(t *testing.T) {
 	require.Contains(t, body, "event: message_start")
 	require.Contains(t, body, "content_block_delta")
 	require.Contains(t, body, "message_delta")
+}
+
+func TestAntigravityTextStreamsHandleInBandAccountError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityTestService(&config.Config{
+		Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize},
+	})
+
+	const providerError = "event: error\ndata: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"Temporarily unavailable\"}}\n\n"
+	const geminiOutput = "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"partial\"}]}}],\"usageMetadata\":{\"promptTokenCount\":8,\"candidatesTokenCount\":2}}}\n\n"
+	const anthropicOutput = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":8}}}\n\n"
+	const anthropicError = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Temporarily unavailable\"}}\n\n"
+
+	for _, tc := range []struct {
+		name          string
+		output        string
+		upstreamError string
+		status        int
+		run           func(*gin.Context, *http.Response) (*antigravityStreamResult, error)
+	}{
+		{"gemini", geminiOutput, providerError, 503, func(c *gin.Context, resp *http.Response) (*antigravityStreamResult, error) {
+			return svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
+		}},
+		{"claude", geminiOutput, providerError, 503, func(c *gin.Context, resp *http.Response) (*antigravityStreamResult, error) {
+			return svc.handleClaudeStreamingResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+		}},
+		{"chat", geminiOutput, providerError, 503, func(c *gin.Context, resp *http.Response) (*antigravityStreamResult, error) {
+			return svc.handleChatCompletionsStreamingFromAntigravity(c, resp, time.Now(), "gemini-3.1-pro-high", false)
+		}},
+		{"responses", geminiOutput, providerError, 503, func(c *gin.Context, resp *http.Response) (*antigravityStreamResult, error) {
+			return svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-3.1-pro-high")
+		}},
+		{"raw_anthropic", anthropicOutput, anthropicError, 529, func(c *gin.Context, resp *http.Response) (*antigravityStreamResult, error) {
+			c.Header("Content-Type", "text/event-stream")
+			return svc.streamUpstreamResponse(c, resp, time.Now())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, hasOutput := range []bool{false, true} {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				body := tc.upstreamError
+				if hasOutput {
+					body = tc.output + body
+				}
+				resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+
+				result, err := tc.run(c, resp)
+				var failover *UpstreamFailoverError
+				if !hasOutput {
+					require.Nil(t, result)
+					require.ErrorAs(t, err, &failover)
+					require.Equal(t, tc.status, failover.StatusCode)
+					require.False(t, c.Writer.Written())
+				} else {
+					require.False(t, errors.As(err, &failover))
+					require.NotNil(t, result)
+					require.Equal(t, 8, result.usage.InputTokens)
+					require.Equal(t, 1, strings.Count(rec.Body.String(), "Temporarily unavailable"))
+					require.NotContains(t, rec.Body.String(), "message_stop")
+					require.NotContains(t, rec.Body.String(), "[DONE]")
+				}
+			}
+		})
+	}
+}
+
+func TestAntigravityStructuredPermissionDenialDoesNotFailOver(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityTestService(&config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}})
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	const body = "data: {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"Permission denied\"}}\n\n"
+	resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+
+	result, err := svc.streamUpstreamResponse(c, resp, time.Now())
+	var failover *UpstreamFailoverError
+	require.False(t, errors.As(err, &failover))
+	require.NotNil(t, result)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Contains(t, rec.Body.String(), "Permission denied")
+}
+
+func TestAntigravityCompatExplicitErrorPreservesBufferedOutputUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityTestService(&config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}})
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+	body := "data: {\"response\":{\"usageMetadata\":{\"promptTokenCount\":8,\"thoughtsTokenCount\":2}}}\n\n" +
+		"data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"Busy\"}}\n\n"
+	resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}
+
+	result, err := svc.handleResponsesStreamingFromAntigravity(c, resp, time.Now(), "gemini-3.1-pro-high")
+
+	require.Error(t, err)
+	var failover *UpstreamFailoverError
+	require.False(t, errors.As(err, &failover))
+	require.NotNil(t, result)
+	require.Equal(t, 8, result.usage.InputTokens)
+	require.Equal(t, 2, result.usage.OutputTokens)
+	require.NotContains(t, rec.Body.String(), "response.completed")
+}
+
+func TestAntigravityBufferedStreamsClassifyFirstError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityTestService(&config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}})
+	for _, body := range []string{
+		`{"error":{"code":503,"status":"UNAVAILABLE","message":"Busy"}}`,
+		`{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Denied"}}`,
+	} {
+		for _, claude := range []bool{false, true} {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("data: " + body + "\n\n")), Header: http.Header{}}
+			var result *antigravityStreamResult
+			var err error
+			if claude {
+				_, result, err = svc.collectClaudeStreamResponse(c, resp, time.Now(), "claude-sonnet-4-5")
+			} else {
+				result, err = svc.handleGeminiStreamToNonStreaming(c, resp, time.Now(), true)
+			}
+			require.Nil(t, result)
+			require.Empty(t, rec.Body.String())
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Equal(t, strings.Contains(body, "UNAVAILABLE"), failover.ShouldRetryNextAccount())
+		}
+	}
 }
 
 // TestHandleGeminiStreamingResponse_NormalComplete
@@ -1320,7 +1454,7 @@ func TestHandleGeminiStreamingResponse_NormalComplete(t *testing.T) {
 		fmt.Fprintln(pw, "")
 	}()
 
-	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
 	_ = pr.Close()
 
 	require.NoError(t, err)
@@ -1413,7 +1547,7 @@ func TestHandleGeminiStreamingResponse_EventSeparatorIsExactlyOneBlankLine(t *te
 		fmt.Fprintf(pw, "data: %s\r\n\r\n", second)
 	}()
 
-	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
 	_ = pr.Close()
 
 	require.NoError(t, err)
@@ -1454,7 +1588,7 @@ func TestHandleGeminiStreamingResponse_ForwardedCommentFrames(t *testing.T) {
 			c.Request.Header.Set("User-Agent", tc.userAgent)
 			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(stream)), Header: http.Header{}}
 
-			_, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+			_, err := svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
 			require.NoError(t, err)
 			require.Equal(t, first+tc.forwardedComment+second, rec.Body.String())
 		})
@@ -1482,7 +1616,7 @@ func TestHandleGeminiStreamingResponse_ThoughtsTokenCount(t *testing.T) {
 		fmt.Fprintln(pw, "")
 	}()
 
-	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
 	_ = pr.Close()
 
 	require.NoError(t, err)
@@ -1556,7 +1690,8 @@ func TestStreamUpstreamResponse_ClientDisconnectDrainsUsage(t *testing.T) {
 		fmt.Fprintln(pw, "")
 	}()
 
-	result := svc.streamUpstreamResponse(c, resp, time.Now())
+	result, err := svc.streamUpstreamResponse(c, resp, time.Now())
+	require.NoError(t, err)
 	_ = pr.Close()
 
 	require.NotNil(t, result)
@@ -1581,7 +1716,8 @@ func TestStreamUpstreamResponse_ContextCanceled(t *testing.T) {
 
 	resp := &http.Response{StatusCode: http.StatusOK, Body: cancelReadCloser{}, Header: http.Header{}}
 
-	result := svc.streamUpstreamResponse(c, resp, time.Now())
+	result, err := svc.streamUpstreamResponse(c, resp, time.Now())
+	require.NoError(t, err)
 
 	require.NotNil(t, result)
 	require.True(t, result.clientDisconnect)
@@ -1603,7 +1739,8 @@ func TestStreamUpstreamResponse_Timeout(t *testing.T) {
 	pr, pw := io.Pipe()
 	resp := &http.Response{StatusCode: http.StatusOK, Body: pr, Header: http.Header{}}
 
-	result := svc.streamUpstreamResponse(c, resp, time.Now())
+	result, err := svc.streamUpstreamResponse(c, resp, time.Now())
+	require.NoError(t, err)
 	_ = pw.Close()
 	_ = pr.Close()
 
@@ -1633,7 +1770,8 @@ func TestStreamUpstreamResponse_TimeoutAfterClientDisconnect(t *testing.T) {
 		// 不关闭 pw → 等待超时
 	}()
 
-	result := svc.streamUpstreamResponse(c, resp, time.Now())
+	result, err := svc.streamUpstreamResponse(c, resp, time.Now())
+	require.NoError(t, err)
 	_ = pw.Close()
 	_ = pr.Close()
 
@@ -1663,7 +1801,7 @@ func TestHandleGeminiStreamingResponse_ClientDisconnect(t *testing.T) {
 		fmt.Fprintln(pw, "")
 	}()
 
-	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
 	_ = pr.Close()
 
 	require.NoError(t, err)
@@ -1688,7 +1826,7 @@ func TestHandleGeminiStreamingResponse_ContextCanceled(t *testing.T) {
 
 	resp := &http.Response{StatusCode: http.StatusOK, Body: cancelReadCloser{}, Header: http.Header{}}
 
-	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
+	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now(), true)
 
 	require.NoError(t, err)
 	require.NotNil(t, result)

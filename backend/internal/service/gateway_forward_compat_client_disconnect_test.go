@@ -502,15 +502,17 @@ func TestAnthropicCompatStreaming_UpstreamErrorEventBeforeOutputWritesNothing(t 
 }
 
 func TestForwardAsCompatStreaming_UpstreamErrorEventFailsOver(t *testing.T) {
-	beforeOutput := "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+	beforeOutput := "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
 	for _, endpoint := range []string{"chat_completions", "responses"} {
 		for _, tc := range []struct {
 			name       string
 			stream     string
 			wantStatus int
+			wantRetry  bool
 		}{
-			{name: "before_output", stream: beforeOutput, wantStatus: 529},
-			{name: "after_output", stream: anthropicStreamWithInBandError("Overloaded", ""), wantStatus: http.StatusForbidden},
+			{name: "before_output", stream: beforeOutput, wantStatus: 529, wantRetry: true},
+			{name: "after_output", stream: anthropicStreamWithInBandError("Overloaded", ""), wantStatus: 529},
+			{name: "permission", stream: `data: {"type":"error","error":{"type":"permission_error","message":"Access denied"}}` + "\n\n", wantStatus: http.StatusForbidden},
 		} {
 			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
 				gin.SetMode(gin.TestMode)
@@ -542,6 +544,7 @@ func TestForwardAsCompatStreaming_UpstreamErrorEventFailsOver(t *testing.T) {
 				var failoverErr *UpstreamFailoverError
 				require.ErrorAs(t, err, &failoverErr)
 				require.Equal(t, tc.wantStatus, failoverErr.StatusCode)
+				require.Equal(t, tc.wantRetry, failoverErr.ShouldRetryNextAccount())
 				require.Nil(t, result)
 			})
 		}

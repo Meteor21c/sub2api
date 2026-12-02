@@ -523,6 +523,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
+			if eventType == "error" {
+				if normalized := openAICompatPayloadWithEventType(data, eventType); normalized != data {
+					data, dataBytes, line = normalized, []byte(normalized), "data: "+normalized
+				}
+			}
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
@@ -1156,11 +1161,17 @@ func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {
 
 func openAICompatPayloadWithEventType(payload, eventType string) string {
 	eventType = strings.TrimSpace(eventType)
-	if eventType == "" || strings.TrimSpace(payload) == "" || strings.TrimSpace(payload) == "[DONE]" {
+	if strings.TrimSpace(payload) == "" || strings.TrimSpace(payload) == "[DONE]" {
 		return payload
 	}
 	if strings.TrimSpace(gjson.Get(payload, "type").String()) != "" {
 		return payload
+	}
+	if eventType == "" {
+		if !isOpenAIUntypedSSEErrorEnvelope([]byte(payload)) {
+			return payload
+		}
+		eventType = "error"
 	}
 	patched, err := sjson.Set(payload, "type", eventType)
 	if err != nil {
@@ -1173,7 +1184,19 @@ func effectiveOpenAISSEEventType(payload []byte, eventType string) string {
 	if payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String()); payloadType != "" {
 		return payloadType
 	}
-	return strings.TrimSpace(eventType)
+	if eventType = strings.TrimSpace(eventType); eventType == "" && isOpenAIUntypedSSEErrorEnvelope(payload) {
+		return "error"
+	}
+	return eventType
+}
+
+// Compatible upstreams sometimes reuse the HTTP error envelope in SSE without
+// a type or event name. Only recognize a structured top-level error object.
+func isOpenAIUntypedSSEErrorEnvelope(payload []byte) bool {
+	errObject := gjson.GetBytes(payload, "error")
+	return errObject.IsObject() && firstNonEmpty(
+		errObject.Get("message").String(), errObject.Get("code").String(), errObject.Get("type").String(),
+	) != "" && gjson.ValidBytes(payload)
 }
 
 func (s *OpenAIGatewayService) replaceModelInSSELine(line, fromModel, toModel string) string {
