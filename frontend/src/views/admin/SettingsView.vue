@@ -1411,6 +1411,60 @@
                 <Toggle v-model="form.registration_enabled" />
               </div>
 
+              <!-- Daily registration window (Beijing time) -->
+              <div class="border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="registration-schedule-settings">
+                <div class="flex items-center justify-between gap-4">
+                  <div>
+                    <label class="font-medium text-gray-900 dark:text-white">
+                      {{ t("admin.settings.registration.scheduleEnabled") }}
+                    </label>
+                    <p class="text-sm text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.registration.scheduleHint") }}
+                    </p>
+                  </div>
+                  <Toggle v-model="form.registration_schedule_enabled" data-testid="registration-schedule-toggle" />
+                </div>
+                <div class="mt-3 flex flex-wrap items-end gap-3">
+                  <div>
+                    <label for="registration-schedule-start" class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+                      {{ t("admin.settings.registration.scheduleStart") }}
+                    </label>
+                    <input
+                      id="registration-schedule-start"
+                      v-model="form.registration_schedule_start"
+                      data-testid="registration-schedule-start"
+                      type="time"
+                      step="60"
+                      required
+                      :disabled="!form.registration_schedule_enabled"
+                      class="input w-36 disabled:opacity-50"
+                    />
+                  </div>
+                  <span class="pb-2 text-gray-400">–</span>
+                  <div>
+                    <label for="registration-schedule-end" class="mb-1 block text-sm text-gray-600 dark:text-gray-300">
+                      {{ t("admin.settings.registration.scheduleEnd") }}
+                    </label>
+                    <input
+                      id="registration-schedule-end"
+                      v-model="form.registration_schedule_end"
+                      data-testid="registration-schedule-end"
+                      type="time"
+                      step="60"
+                      required
+                      :disabled="!form.registration_schedule_enabled"
+                      class="input w-36 disabled:opacity-50"
+                    />
+                  </div>
+                  <span class="pb-2 text-sm text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.registration.scheduleTimezone") }}
+                  </span>
+                </div>
+                <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.registration.scheduleOvernightHint") }}
+                </p>
+              </div>
+
               <!-- Email Verification -->
               <div
                 class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700"
@@ -3830,7 +3884,7 @@
                     type="number"
                     min="1"
                     class="input"
-                    placeholder="1"
+                    placeholder="10"
                   />
                   <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
                     {{ t("admin.settings.defaults.defaultConcurrencyHint") }}
@@ -8155,6 +8209,63 @@
                     </p>
                   </div>
                 </div>
+                <!-- Tiered recharge fee/discount -->
+                <div class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <label class="input-label">{{ t("admin.settings.payment.rechargeFeeTiers") }}</label>
+                      <p class="mt-0.5 text-xs text-gray-400">
+                        {{ t("admin.settings.payment.rechargeFeeTiersHint") }}
+                      </p>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" @click="addPaymentRechargeFeeTier">
+                      {{ t("admin.settings.payment.addRechargeFeeTier") }}
+                    </button>
+                  </div>
+                  <div v-if="form.payment_recharge_fee_tiers.length > 0" class="mt-3 space-y-2">
+                    <div
+                      v-for="(tier, index) in form.payment_recharge_fee_tiers"
+                      :key="`recharge-fee-tier-${index}`"
+                      class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2"
+                    >
+                      <div>
+                        <label class="text-xs text-gray-500 dark:text-gray-400">
+                          {{ t("admin.settings.payment.rechargeFeeTierMin") }}
+                        </label>
+                        <input
+                          :value="paymentRechargeFeeTierInputValue(index, 'min_amount', tier.min_amount)"
+                          @input="updatePaymentRechargeFeeTier(index, 'min_amount', ($event.target as HTMLInputElement).value)"
+                          @blur="commitPaymentRechargeFeeTier(index, 'min_amount')"
+                          type="text"
+                          inputmode="decimal"
+                          class="input mt-1"
+                        />
+                      </div>
+                      <div>
+                        <label class="text-xs text-gray-500 dark:text-gray-400">
+                          {{ t("admin.settings.payment.rechargeFeeTierRate") }}
+                        </label>
+                        <div class="relative mt-1">
+                          <input
+                            :value="paymentRechargeFeeTierInputValue(index, 'fee_rate', tier.fee_rate)"
+                            @input="updatePaymentRechargeFeeTier(index, 'fee_rate', ($event.target as HTMLInputElement).value)"
+                            @blur="commitPaymentRechargeFeeTier(index, 'fee_rate')"
+                            type="text"
+                            inputmode="decimal"
+                            class="input pr-8"
+                          />
+                          <span class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3 text-gray-400">%</span>
+                        </div>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-sm" @click="removePaymentRechargeFeeTier(index)">
+                        {{ t("admin.settings.payment.removeRechargeFeeTier") }}
+                      </button>
+                    </div>
+                  </div>
+                  <p v-else class="mt-3 text-sm text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.payment.rechargeFeeTiersEmpty") }}
+                  </p>
+                </div>
                 <!-- Row 3: Pending orders + load balance + cancel rate limit (all in one row) -->
                 <div class="flex flex-wrap items-end gap-4">
                   <div class="w-28">
@@ -8975,7 +9086,7 @@ import type {
   NotifyEmailEntry,
   Proxy,
 } from "@/types";
-import type { ProviderInstance } from "@/types/payment";
+import type { ProviderInstance, RechargeFeeTier } from "@/types/payment";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import Icon from "@/components/icons/Icon.vue";
 import Select, { type SelectOption } from "@/components/common/Select.vue";
@@ -9685,6 +9796,9 @@ type SettingsForm = Omit<
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
+  registration_schedule_enabled: boolean;
+  registration_schedule_start: string;
+  registration_schedule_end: string;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
@@ -9742,6 +9856,9 @@ function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] 
 
 const form = reactive<SettingsForm>({
   registration_enabled: true,
+  registration_schedule_enabled: false,
+  registration_schedule_start: "09:00",
+  registration_schedule_end: "22:00",
   email_verify_enabled: false,
   registration_email_suffix_whitelist: [],
   registration_email_domain_quota_enabled: false,
@@ -9769,7 +9886,7 @@ const form = reactive<SettingsForm>({
   affiliate_rebate_duration_days: 0,
   affiliate_rebate_per_invitee_cap: 0,
   affiliate_admin_recharge_enabled: false,
-  default_concurrency: 1,
+  default_concurrency: 10,
   default_subscriptions: [],
   force_email_on_third_party_signup: false,
   default_user_rpm_limit: 0,
@@ -9797,6 +9914,7 @@ const form = reactive<SettingsForm>({
   payment_balance_recharge_multiplier: 1,
   payment_subscription_usd_to_cny_rate: 0,
   payment_recharge_fee_rate: 0,
+  payment_recharge_fee_tiers: [] as RechargeFeeTier[],
   payment_recharge_bonus_tiers: [],
   payment_recharge_bonus_mode: "bonus",
   payment_recharge_bonus_notice: "",
@@ -11001,6 +11119,105 @@ const codexSyncedVersionLabel = computed(() => {
   });
 });
 
+type RechargeFeeTierField = "min_amount" | "fee_rate";
+
+// Keep the raw text while an administrator is editing a tier. In particular,
+// a numeric input cannot represent the intermediate "-" value needed to enter
+// a discount, so parsing on every keypress would make negative rates hard to
+// type. The backend remains the source of truth for final validation.
+const paymentRechargeFeeTierDrafts = ref<Record<string, string>>({});
+const paymentRechargeFeeTiersLoaded = ref(false);
+
+function paymentRechargeFeeTierDraftKey(index: number, field: RechargeFeeTierField): string {
+  return `${index}:${field}`;
+}
+
+function paymentRechargeFeeTierInputValue(
+  index: number,
+  field: RechargeFeeTierField,
+  value: number,
+): string {
+  const draft = paymentRechargeFeeTierDrafts.value[paymentRechargeFeeTierDraftKey(index, field)];
+  if (draft !== undefined) return draft;
+  return field === "min_amount" && value === 0 ? "" : String(value);
+}
+
+function normalizePaymentRechargeFeeTiers(input: unknown): RechargeFeeTier[] {
+  if (!Array.isArray(input)) return [];
+  return input
+    .map((item): RechargeFeeTier | null => {
+      if (!item || typeof item !== "object") return null;
+      const raw = item as Record<string, unknown>;
+      const minAmount = Number(raw.min_amount);
+      const feeRate = Number(raw.fee_rate);
+      if (!Number.isFinite(minAmount) || !Number.isFinite(feeRate)) return null;
+      return {
+        min_amount: Math.round(minAmount * 100) / 100,
+        fee_rate: Math.round(feeRate * 100) / 100,
+      };
+    })
+    .filter((tier): tier is RechargeFeeTier => tier !== null)
+    .sort((a, b) => a.min_amount - b.min_amount);
+}
+
+function updatePaymentRechargeFeeTier(
+  index: number,
+  field: RechargeFeeTierField,
+  rawValue: string | number,
+): void {
+  const tier = form.payment_recharge_fee_tiers[index];
+  if (!tier) return;
+  const raw = String(rawValue);
+  paymentRechargeFeeTierDrafts.value[paymentRechargeFeeTierDraftKey(index, field)] = raw;
+  // Preserve incomplete values such as "-" while the user is typing. They
+  // are committed on blur (and rejected by the backend when appropriate).
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed === "-" || trimmed === "." || trimmed === "-.") return;
+  const value = Number(raw);
+  tier[field] = Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+}
+
+function commitPaymentRechargeFeeTier(index: number, field: RechargeFeeTierField): void {
+  const tier = form.payment_recharge_fee_tiers[index];
+  if (!tier) return;
+  const key = paymentRechargeFeeTierDraftKey(index, field);
+  const raw = paymentRechargeFeeTierDrafts.value[key];
+  const value = Number(raw ?? tier[field]);
+  tier[field] = Number.isFinite(value) ? Math.round(value * 100) / 100 : 0;
+  paymentRechargeFeeTierDrafts.value[key] = field === "min_amount" && tier[field] === 0
+    ? ""
+    : String(tier[field]);
+}
+
+function commitAllPaymentRechargeFeeTierDrafts(): void {
+  form.payment_recharge_fee_tiers.forEach((_tier, index) => {
+    commitPaymentRechargeFeeTier(index, "min_amount");
+    commitPaymentRechargeFeeTier(index, "fee_rate");
+  });
+}
+
+function resetPaymentRechargeFeeTierDrafts(): void {
+  paymentRechargeFeeTierDrafts.value = {};
+  form.payment_recharge_fee_tiers.forEach((tier, index) => {
+    paymentRechargeFeeTierDrafts.value[paymentRechargeFeeTierDraftKey(index, "min_amount")] =
+      tier.min_amount === 0 ? "" : String(tier.min_amount);
+    paymentRechargeFeeTierDrafts.value[paymentRechargeFeeTierDraftKey(index, "fee_rate")] =
+      String(tier.fee_rate);
+  });
+}
+
+function addPaymentRechargeFeeTier(): void {
+  const last = form.payment_recharge_fee_tiers[form.payment_recharge_fee_tiers.length - 1];
+  const nextMin = last ? Math.max(1, Math.round((last.min_amount + 10) * 100) / 100) : 10;
+  form.payment_recharge_fee_tiers.push({ min_amount: nextMin, fee_rate: 0 });
+  resetPaymentRechargeFeeTierDrafts();
+}
+
+function removePaymentRechargeFeeTier(index: number): void {
+  form.payment_recharge_fee_tiers.splice(index, 1);
+  resetPaymentRechargeFeeTierDrafts();
+}
+
 const claudeSyncedVersionLabel = computed(() => {
   const synced = form.claude_code_client_version_synced?.trim();
   if (!synced) return "";
@@ -11012,6 +11229,7 @@ const claudeSyncedVersionLabel = computed(() => {
 async function loadSettings() {
   loading.value = true;
   loadFailed.value = false;
+  paymentRechargeFeeTiersLoaded.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
     settings.payment_load_balance_strategy =
@@ -11022,6 +11240,12 @@ async function loadSettings() {
         (form as Record<string, unknown>)[key] = value;
       }
     }
+    form.registration_schedule_enabled = settings.registration_schedule_enabled === true;
+    form.registration_schedule_start = settings.registration_schedule_start || "09:00";
+    form.registration_schedule_end = settings.registration_schedule_end || "22:00";
+    paymentRechargeFeeTiersLoaded.value = Array.isArray(settings.payment_recharge_fee_tiers);
+    form.payment_recharge_fee_tiers = normalizePaymentRechargeFeeTiers(settings.payment_recharge_fee_tiers);
+    resetPaymentRechargeFeeTierDrafts();
     // For this optional override, null explicitly selects per-account rates.
     if (settings.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;
@@ -11286,6 +11510,16 @@ const siteBillingModeHint = computed(() =>
 async function saveSettings() {
   saving.value = true;
   try {
+    const scheduleTimePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+    if (
+      !scheduleTimePattern.test(form.registration_schedule_start) ||
+      !scheduleTimePattern.test(form.registration_schedule_end) ||
+      form.registration_schedule_start === form.registration_schedule_end
+    ) {
+      appStore.showError(t("admin.settings.registration.scheduleInvalid"));
+      return;
+    }
+
     const normalizedTableDefaultPageSize = Math.floor(
       Number(form.table_default_page_size),
     );
@@ -11432,6 +11666,7 @@ async function saveSettings() {
     form.claude_oauth_system_prompt_blocks =
       claudeOAuthSystemPromptBlocksJSON;
 
+    commitAllPaymentRechargeFeeTierDrafts();
     const oauthSchedulingRate = form.openai_oauth_scheduling_rate_multiplier;
     if (
       oauthSchedulingRate !== "" &&
@@ -11444,6 +11679,9 @@ async function saveSettings() {
 
     const payload: UpdateSettingsRequest = {
       registration_enabled: form.registration_enabled,
+      registration_schedule_enabled: form.registration_schedule_enabled,
+      registration_schedule_start: form.registration_schedule_start,
+      registration_schedule_end: form.registration_schedule_end,
       email_verify_enabled: form.email_verify_enabled,
       registration_email_suffix_whitelist:
         registrationEmailSuffixWhitelistTags.value.map((suffix) =>
@@ -11771,6 +12009,14 @@ async function saveSettings() {
       allow_user_view_error_requests: form.allow_user_view_error_requests,
     };
 
+    // Older backends may not return the tier field. Omit it in that case so
+    // saving an unrelated setting cannot accidentally clear stored tiers.
+    if (paymentRechargeFeeTiersLoaded.value) {
+      payload.payment_recharge_fee_tiers = normalizePaymentRechargeFeeTiers(
+        form.payment_recharge_fee_tiers,
+      );
+    }
+
     // 仅当 openai_fast_policy_settings 已成功从后端加载时才回写，
     // 否则省略整个字段，让后端保留既有规则（含默认值）。
     if (openaiFastPolicyLoaded.value) {
@@ -11817,6 +12063,13 @@ async function saveSettings() {
       if (value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
+    }
+    if (Array.isArray(updated.payment_recharge_fee_tiers)) {
+      paymentRechargeFeeTiersLoaded.value = true;
+      form.payment_recharge_fee_tiers = normalizePaymentRechargeFeeTiers(
+        updated.payment_recharge_fee_tiers,
+      );
+      resetPaymentRechargeFeeTierDrafts();
     }
     if (updated.openai_oauth_scheduling_rate_multiplier === null) {
       form.openai_oauth_scheduling_rate_multiplier = null;

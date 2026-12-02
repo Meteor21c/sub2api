@@ -29,6 +29,9 @@ type CustomEndpoint struct {
 // SystemSettings represents the admin settings API response payload.
 type SystemSettings struct {
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
+	RegistrationScheduleEnabled         bool                     `json:"registration_schedule_enabled"`
+	RegistrationScheduleStart           string                   `json:"registration_schedule_start"`
+	RegistrationScheduleEnd             string                   `json:"registration_schedule_end"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	RegistrationEmailSuffixWhitelist    []string                 `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled bool                     `json:"registration_email_domain_quota_enabled"`
@@ -268,17 +271,18 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEffectiveWeightSessionSticky    string   `json:"openai_advanced_scheduler_effective_weight_session_sticky"`
 
 	// Payment configuration
-	PaymentEnabled                   bool     `json:"payment_enabled"`
-	PaymentMinAmount                 float64  `json:"payment_min_amount"`
-	PaymentMaxAmount                 float64  `json:"payment_max_amount"`
-	PaymentDailyLimit                float64  `json:"payment_daily_limit"`
-	PaymentOrderTimeoutMin           int      `json:"payment_order_timeout_minutes"`
-	PaymentMaxPendingOrders          int      `json:"payment_max_pending_orders"`
-	PaymentEnabledTypes              []string `json:"payment_enabled_types"`
-	PaymentBalanceDisabled           bool     `json:"payment_balance_disabled"`
-	PaymentBalanceRechargeMultiplier float64  `json:"payment_balance_recharge_multiplier"`
-	PaymentSubscriptionUSDToCNYRate  float64  `json:"payment_subscription_usd_to_cny_rate"`
-	PaymentRechargeFeeRate           float64  `json:"payment_recharge_fee_rate"`
+	PaymentEnabled                   bool                      `json:"payment_enabled"`
+	PaymentMinAmount                 float64                   `json:"payment_min_amount"`
+	PaymentMaxAmount                 float64                   `json:"payment_max_amount"`
+	PaymentDailyLimit                float64                   `json:"payment_daily_limit"`
+	PaymentOrderTimeoutMin           int                       `json:"payment_order_timeout_minutes"`
+	PaymentMaxPendingOrders          int                       `json:"payment_max_pending_orders"`
+	PaymentEnabledTypes              []string                  `json:"payment_enabled_types"`
+	PaymentBalanceDisabled           bool                      `json:"payment_balance_disabled"`
+	PaymentBalanceRechargeMultiplier float64                   `json:"payment_balance_recharge_multiplier"`
+	PaymentSubscriptionUSDToCNYRate  float64                   `json:"payment_subscription_usd_to_cny_rate"`
+	PaymentRechargeFeeRate           float64                   `json:"payment_recharge_fee_rate"`
+	PaymentRechargeFeeTiers          []service.RechargeFeeTier `json:"payment_recharge_fee_tiers"`
 	// 充值赠送阶梯与活动文案
 	PaymentRechargeBonusTiers  []RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   string              `json:"payment_recharge_bonus_mode"`
@@ -366,6 +370,11 @@ type DefaultSubscriptionSetting struct {
 
 type PublicSettings struct {
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
+	RegistrationScheduleEnabled         bool                     `json:"registration_schedule_enabled"`
+	RegistrationScheduleStart           string                   `json:"registration_schedule_start"`
+	RegistrationScheduleEnd             string                   `json:"registration_schedule_end"`
+	RegistrationScheduleTimezone        string                   `json:"registration_schedule_timezone"`
+	RegistrationScheduleClosed          bool                     `json:"registration_schedule_closed"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	ForceEmailOnThirdPartySignup        bool                     `json:"force_email_on_third_party_signup"`
 	RegistrationEmailSuffixWhitelist    []string                 `json:"registration_email_suffix_whitelist"`

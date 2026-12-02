@@ -185,6 +185,13 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 	appendJSONImageURLs(gjson.GetBytes(body, "image"))
 	appendJSONImageURLs(gjson.GetBytes(body, "images"))
 	appendJSONImageURLs(gjson.GetBytes(body, "reference_images"))
+	if info.Model == "sd2.5pp" {
+		for _, reference := range gjson.GetBytes(body, "references").Array() {
+			if reference.Get("kind").String() == "image" {
+				appendJSONImageURLs(reference.Get("data"))
+			}
+		}
+	}
 	info.MaskImageURL = extractGrokMediaImageURL(gjson.GetBytes(body, "mask"))
 }
 
@@ -644,6 +651,7 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 	}
 	return &OpenAIForwardResult{
 		ResponseID:           responseID,
+		Usage:                providerTokenUsageFromGrokStatus(statusBody),
 		Model:                model,
 		BillingModel:         billingModel,
 		UpstreamModel:        upstreamModel,
@@ -651,6 +659,30 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 		VideoResolution:      resolution,
 		VideoDurationSeconds: durationSeconds,
 	}
+}
+
+// The FZY video adapter exposes the provider's V3 task usage separately from
+// OpenAI's usage field. Preserve it in the durable usage log without changing
+// the current video billing mode; only successful task status is accepted.
+func providerTokenUsageFromGrokStatus(statusBody []byte) OpenAIUsage {
+	var usage OpenAIUsage
+	if !IsGrokVideoStatusBillable(statusBody) {
+		return usage
+	}
+	for _, source := range []string{"provider_token_usage", "data.provider_token_usage"} {
+		value := gjson.GetBytes(statusBody, source)
+		if !value.IsObject() {
+			continue
+		}
+		if input := value.Get("prompt_tokens"); input.Type == gjson.Number && input.Int() >= 0 {
+			usage.InputTokens = int(input.Int())
+		}
+		if output := value.Get("completion_tokens"); output.Type == gjson.Number && output.Int() >= 0 {
+			usage.OutputTokens = int(output.Int())
+		}
+		return usage
+	}
+	return usage
 }
 
 func (s *OpenAIGatewayService) ForwardGrokMedia(
@@ -668,6 +700,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	if account.Platform != PlatformGrok {
 		return nil, fmt.Errorf("account platform %s is not supported for grok media", account.Platform)
+	}
+	if IsHajimiVideoAccount(account) {
+		return s.forwardHajimiVideo(ctx, c, account, endpoint, requestID, body, contentType)
 	}
 
 	token, _, err := s.getRequestCredential(ctx, c, account)
@@ -730,8 +765,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		}
 		upstreamReq.Header.Set("Content-Type", contentType)
 	}
-	// 账号级请求头覆写最后应用，配置值优先于内置默认头。
+	// 账号级覆写优先于内置默认头；内部素材归属随后按可信身份绑定。
 	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)
+	applyFZYAssetContextHeaders(upstreamReq.Header, c, account)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -775,6 +811,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 	}
 	writeGrokMediaResponse(c, resp, respBody, s.responseHeaderFilter)
 	usage := grokMediaUsageFromResponse(endpoint, requestInfo, respBody)
+	if IsFZYVideoBridgeAccount(account) && endpoint == GrokMediaEndpointVideoStatus {
+		usage.VideoDurationSeconds = fzyVideoStatusDuration(respBody)
+	}
 	resultModel := requestModel
 	resultBillingModel := requestModel
 	if endpoint == GrokMediaEndpointVideoStatus {
@@ -804,6 +843,8 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 		VideoCount:           usage.VideoCount,
 		VideoResolution:      usage.VideoResolution,
 		VideoDurationSeconds: usage.VideoDurationSeconds,
+		VideoTaskFailed:      usage.VideoTaskFailed,
+		FZYVideoUsage:        ParseFZYVideoProviderUsage(respBody),
 	}, nil
 }
 
@@ -836,6 +877,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		applyGrokCLIHeaders(statusReq.Header)
 	}
 	account.ApplyHeaderOverrides(statusReq.Context(), statusReq.Header)
+	applyFZYAssetContextHeaders(statusReq.Header, c, account)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -863,10 +905,16 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 		return nil, err
 	}
 
-	contentURL, err := grokMediaSignedVideoContentURL(statusBody, requestID)
-	if err != nil {
-		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
-		return nil, err
+	contentURL := ""
+	// FZY's adapter returns its own signed delivery URL. Read content through
+	// the configured adapter with the bound user identity; the xAI signed URL
+	// allowlist only applies to native Grok responses.
+	if !IsFZYVideoBridgeAccount(account) {
+		contentURL, err = grokMediaSignedVideoContentURL(statusBody, requestID)
+		if err != nil {
+			SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+			return nil, err
+		}
 	}
 	signedContent := contentURL != ""
 	if !signedContent {
@@ -899,6 +947,7 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 			applyGrokCLIHeaders(contentReq.Header)
 		}
 		account.ApplyHeaderOverrides(contentReq.Context(), contentReq.Header)
+		applyFZYAssetContextHeaders(contentReq.Header, c, account)
 	}
 
 	contentResp, err := s.httpUpstream.Do(contentReq, proxyURL, account.ID, account.Concurrency)
@@ -930,12 +979,17 @@ func (s *OpenAIGatewayService) forwardGrokMediaVideoContent(
 	}
 	if billed := ExtractGrokVideoBillingFromStatusBody(statusBody, nil, requestID); billed != nil {
 		result.ResponseID = firstNonEmpty(billed.ResponseID, strings.TrimSpace(requestID))
+		result.Usage = billed.Usage
 		result.Model = billed.Model
 		result.BillingModel = billed.BillingModel
 		result.UpstreamModel = billed.UpstreamModel
 		result.VideoCount = billed.VideoCount
 		result.VideoResolution = billed.VideoResolution
 		result.VideoDurationSeconds = billed.VideoDurationSeconds
+		if IsFZYVideoBridgeAccount(account) {
+			result.VideoDurationSeconds = fzyVideoStatusDuration(statusBody)
+			result.FZYVideoUsage = ParseFZYVideoProviderUsage(statusBody)
+		}
 	}
 	return result, nil
 }
@@ -1216,6 +1270,7 @@ type grokMediaUsageMetadata struct {
 	VideoCount           int
 	VideoResolution      string
 	VideoDurationSeconds int
+	VideoTaskFailed      bool
 }
 
 func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMediaRequestInfo, responseBody []byte) grokMediaUsageMetadata {
@@ -1234,10 +1289,13 @@ func grokMediaUsageFromResponse(endpoint GrokMediaEndpoint, requestInfo GrokMedi
 		meta.VideoResolution = requestInfo.Resolution
 		meta.VideoDurationSeconds = requestInfo.DurationSeconds
 	case GrokMediaEndpointVideoStatus:
+		status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "status").String()))
+		meta.VideoTaskFailed = status == "failed" || status == "expired" || status == "cancelled" || status == "canceled"
 		// Prefer status-body URL success + upstream duration/resolution when present.
 		if IsGrokVideoStatusBillable(responseBody) {
 			// provisional units; handler merges with pending snapshot before RecordUsage.
 			if billed := ExtractGrokVideoBillingFromStatusBody(responseBody, nil, ""); billed != nil {
+				meta.Usage = billed.Usage
 				meta.ResponseID = billed.ResponseID
 				meta.Model = billed.Model
 				meta.BillingModel = billed.BillingModel
@@ -1549,4 +1607,14 @@ func grokMediaContentProxyURL(c *gin.Context, requestID string) string {
 		pathPrefix = "/v1"
 	}
 	return pathPrefix + "/videos/" + url.PathEscape(strings.Trim(requestID, "/")) + "/content"
+}
+
+// Keep provider media units outside Grok's narrower default 15-second billing
+// normalizer. Missing duration is restored from the durable FZY reservation.
+func fzyVideoStatusDuration(body []byte) int {
+	value := gjson.GetBytes(body, "video.duration")
+	if value.Type == gjson.Number && value.Int() > 0 && value.Int() <= 30 {
+		return int(value.Int())
+	}
+	return 0
 }

@@ -69,6 +69,7 @@ export default {
     contactSupport: 'Contact Support',
     add: 'Add',
     invalidEmail: 'Please enter a valid email address',
+    invalidNumber: 'Enter a valid number',
     optional: 'optional',
     selectOption: 'Select an option',
     searchPlaceholder: 'Search...',
@@ -182,6 +183,7 @@ export default {
     modelPlaza: 'Model Plaza',
     subscriptions: 'Subscriptions',
     accounts: 'Accounts',
+    channelTest: 'Availability Test',
     plugins: 'Plugins',
     proxies: 'Proxies',
     redeemCodes: 'Redeem Codes',
@@ -218,6 +220,18 @@ export default {
 
   // Auth
   auth: {
+    magent: {
+      title: 'Connect MeteorAgent',
+      account: 'Signed in as {email}',
+      compareCode: 'Check that this code matches the one in the Magent window you just opened.',
+      access: 'Confirm to sign in to your Meteor API account and sync your API keys in Magent.',
+      approve: 'Confirm sign-in',
+      cancel: 'Cancel',
+      approved: 'Sign-in confirmed. Close this page and return to Magent.',
+      denied: 'Sign-in cancelled. You can close this page.',
+      expired: 'This sign-in request has expired. Start again in Magent.',
+      failed: 'Could not confirm sign-in. Try again in a moment.'
+    },
     welcomeBack: 'Welcome Back',
     signInToAccount: 'Sign in to your account to continue',
     signIn: 'Sign In',
@@ -234,6 +248,7 @@ export default {
     rememberMe: 'Remember me',
     dontHaveAccount: "Don't have an account?",
     alreadyHaveAccount: 'Already have an account?',
+    registrationScheduleClosed: 'Registration is open daily {start}–{end} (Beijing time). Please register during these hours.',
     registrationDisabled: 'Registration is currently disabled. Please contact the administrator.',
     emailLabel: 'Email',
     emailPlaceholder: 'Enter your email',

@@ -380,7 +380,7 @@ const baseSettingsResponse = {
   passkey_rp_id: "sub3.nebula-spaces.com",
   passkey_rp_origins: ["https://sub3.nebula-spaces.com"],
   default_balance: 0,
-  default_concurrency: 1,
+  default_concurrency: 10,
   default_subscriptions: [],
   site_name: "Sub2API",
   site_logo: "",
@@ -489,6 +489,7 @@ const baseSettingsResponse = {
   payment_balance_recharge_multiplier: 1,
   payment_subscription_usd_to_cny_rate: 0,
   payment_recharge_fee_rate: 0,
+  payment_recharge_fee_tiers: [],
   payment_recharge_bonus_tiers: [],
   payment_recharge_bonus_mode: "bonus",
   payment_recharge_bonus_notice: "",
@@ -723,6 +724,86 @@ describe("admin SettingsView payment visible method controls", () => {
     });
     fetchPublicSettings.mockResolvedValue(undefined);
     adminSettingsFetch.mockResolvedValue(undefined);
+  });
+
+  it("defaults registration scheduling to disabled and preserves the default window", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="registration-schedule-toggle"]');
+    const start = wrapper.get<HTMLInputElement>('[data-testid="registration-schedule-start"]');
+    const end = wrapper.get<HTMLInputElement>('[data-testid="registration-schedule-end"]');
+    expect(toggle.element.checked).toBe(false);
+    expect(start.element.value).toBe("09:00");
+    expect(end.element.value).toBe("22:00");
+    expect(start.element.disabled).toBe(true);
+    expect(end.element.disabled).toBe(true);
+
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      registration_schedule_enabled: false,
+      registration_schedule_start: "09:00",
+      registration_schedule_end: "22:00",
+    }));
+    wrapper.unmount();
+  });
+
+  it("loads and saves a registration window crossing midnight", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      registration_schedule_enabled: true,
+      registration_schedule_start: "08:30",
+      registration_schedule_end: "21:45",
+    });
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const toggle = wrapper.get<HTMLInputElement>('[data-testid="registration-schedule-toggle"]');
+    const start = wrapper.get<HTMLInputElement>('[data-testid="registration-schedule-start"]');
+    const end = wrapper.get<HTMLInputElement>('[data-testid="registration-schedule-end"]');
+    expect(toggle.element.checked).toBe(true);
+    expect(start.element.value).toBe("08:30");
+    expect(end.element.value).toBe("21:45");
+    await start.setValue("22:30");
+    await end.setValue("06:15");
+    await toggle.setValue(false);
+    await toggle.setValue(true);
+    expect(start.element.value).toBe("22:30");
+    expect(end.element.value).toBe("06:15");
+
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).not.toHaveBeenCalledWith("admin.settings.registration.scheduleInvalid");
+    expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      registration_schedule_enabled: true,
+      registration_schedule_start: "22:30",
+      registration_schedule_end: "06:15",
+    }));
+    wrapper.unmount();
+  });
+
+  it("rejects equal or missing registration window endpoints before saving", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    await wrapper.get('[data-testid="registration-schedule-toggle"]').setValue(true);
+    const end = wrapper.get('[data-testid="registration-schedule-end"]');
+    await end.setValue("09:00");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.registration.scheduleInvalid");
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    showError.mockClear();
+    await end.setValue("");
+    await wrapper.get("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(showError).toHaveBeenCalledWith("admin.settings.registration.scheduleInvalid");
+    expect(updateSettings).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it("loads and saves the open button visibility for each custom menu", async () => {
@@ -1197,6 +1278,28 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(payload).not.toHaveProperty("payment_visible_method_wxpay_source");
     expect(payload).not.toHaveProperty("payment_visible_method_alipay_enabled");
     expect(payload).not.toHaveProperty("payment_visible_method_wxpay_enabled");
+  });
+
+  it("persists tiered recharge fee and discount settings", async () => {
+    getSettings.mockResolvedValueOnce({
+      ...baseSettingsResponse,
+      payment_recharge_fee_tiers: [
+        { min_amount: 10, fee_rate: 3 },
+        { min_amount: 100, fee_rate: -1 },
+      ],
+    });
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openPaymentTab(wrapper);
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    const payload = updateSettings.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.payment_recharge_fee_tiers).toEqual([
+      { min_amount: 10, fee_rate: 3 },
+      { min_amount: 100, fee_rate: -1 },
+    ]);
   });
 
   it("submits the admin recharge affiliate rebate setting", async () => {

@@ -1124,8 +1124,17 @@ export default {
         invalid: '上游地址格式不正确（需为 http(s):// 开头的完整地址）',
         presets: {
           cli: 'Grok Build CLI',
-          official: '官方 API'
+          official: '官方 API',
+          hajimi: 'Hajimi 视频'
         }
+      },
+      hajimiVideoTariffs: {
+        title: 'Hajimi 视频按条计价',
+        hint: '金额以 ¥/条 填写。留空的模型无法提交任务。请在模型限制中选择分组要提供的模型。',
+        upstream_per_task: '上游单价',
+        sale_per_task: '销售单价',
+        official_per_task: '官方参考价（选填）',
+        invalid: '请成对填写大于 0 的上游单价和销售单价。官方参考价如填写也须大于 0。'
       },
       grokClientToolCache: {
         title: '客户端工具缓存（可能改变自动工具选择）',
@@ -1301,9 +1310,9 @@ export default {
       noProxy: '无代理',
       concurrency: '并发数',
       loadFactor: '负载因子',
-      loadFactorHint: '提高负载因子可以提高对账号的调度频率',
+      loadFactorHint: '用于计算当前负载率的分母：负载率≈（当前并发数＋等待数）÷负载因子。数值越大越不容易被判满，因此会更常被调度；不会改变并发上限，留空则使用并发数。',
       priority: '优先级',
-      priorityHint: '优先级越小的账号优先使用',
+      priorityHint: '常规调度中数值越小越优先；同优先级再比较负载率和最后使用时间。它只影响选谁，不改变账号并发上限。',
       billingRateMultiplier: '账号计费倍率',
       billingRateMultiplierHint: '0 表示不计费，仅影响账号计费',
       expiresAt: '过期时间',

@@ -284,8 +284,7 @@ type OpenAIForwardResult struct {
 	FirstTokenMs          *int
 	ClientDisconnect      bool
 	ImageCount            int
-	// ImageEndpoint 标记请求来自专用图片端点；分组 image_count_billing 开关
-	// 只对这类请求生效，混合 Responses/Chat/WS 请求仍按 token 计费。
+	// ImageEndpoint limits optional per-image billing to dedicated image APIs.
 	ImageEndpoint      bool
 	ImageSize          string
 	ImageInputSize     string
@@ -294,7 +293,12 @@ type OpenAIForwardResult struct {
 	ImageSizeSource    string
 	ImageSizeBreakdown map[string]int
 	VideoCount         int
-	VideoResolution    string
+	// FZYVideoBill freezes the FZY key-specific tariff when an async task is
+	// created; FZYVideoUsage contains actual material usage reported on completion.
+	FZYVideoUsage   *FZYVideoProviderUsage
+	FZYVideoBill    *FZYVideoBillingJob
+	VideoTaskFailed bool
+	VideoResolution string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
@@ -308,6 +312,7 @@ type OpenAIForwardResult struct {
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
 	wsAccountFailoverReplayInput []json.RawMessage
+	hajimiVideoCreate            []byte
 }
 
 // SucceededForScheduling reports whether this result is an upstream success
@@ -594,6 +599,9 @@ func NewOpenAIGatewayService(
 		openAITokenProvider.SetAccountRuntimeBlocker(svc)
 	}
 	svc.logOpenAIWSModeBootstrap()
+	if _, ok := usageBillingRepo.(FZYVideoBillingRepository); ok && accountRepo != nil && userRepo != nil && usageLogRepo != nil && cfg != nil && cfg.RunMode != config.RunModeSimple {
+		go svc.runFZYVideoReconciler()
+	}
 	return svc
 }
 

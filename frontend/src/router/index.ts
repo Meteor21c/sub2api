@@ -277,6 +277,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/model-tests',
+    name: 'ModelTests',
+    component: () => import('@/views/user/ModelTestsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, title: 'Model tests', titleKey: 'modelTests.title', descriptionKey: 'modelTests.description' }
+  },
+  {
+    path: '/admin/model-tests',
+    name: 'AdminModelTests',
+    component: () => import('@/views/user/ModelTestsView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, title: 'Test schedules', titleKey: 'modelTests.manage', descriptionKey: 'modelTests.description' }
+  },
+  {
     path: '/settings/mcp',
     name: 'MCP',
     component: () => import('@/views/user/MCPView.vue'),
@@ -297,6 +309,16 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: false,
       title: 'Authorize MCP Application',
       titleKey: 'mcp.consentTitle'
+    }
+  },
+  {
+    path: '/oauth/magent/authorize',
+    name: 'MagentAuthorize',
+    component: () => import('@/views/auth/MagentAuthorizeView.vue'),
+    meta: {
+      requiresAuth: true,
+      title: 'Connect MeteorAgent',
+      titleKey: 'auth.magent.title'
     }
   },
   {
@@ -438,6 +460,19 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/business-monitor',
+    name: 'AdminBusinessMonitor',
+    component: () => import('@/views/admin/BusinessMonitorView.vue'),
+    beforeEnter: async () => {
+      try {
+        const { businessMonitorAPI } = await import('@/api/admin/businessMonitor')
+        const access = await businessMonitorAPI.getAccess()
+        return access.allowed ? true : '/admin/dashboard'
+      } catch { return '/admin/dashboard' }
+    },
+    meta: { requiresAuth: true, requiresAdmin: true, title: '经营监测' }
+  },
+  {
     path: '/admin/ops',
     name: 'AdminOps',
     component: () => import('@/views/admin/ops/OpsDashboard.vue'),
@@ -546,6 +581,18 @@ const routes: RouteRecordRaw[] = [
       title: 'Account Management',
       titleKey: 'admin.accounts.title',
       descriptionKey: 'admin.accounts.description'
+    }
+  },
+  {
+    path: '/admin/channel-test',
+    name: 'AdminChannelTest',
+    component: () => import('@/views/admin/ChannelTestView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Availability Test',
+      titleKey: 'admin.channelTest.title',
+      descriptionKey: 'admin.channelTest.description'
     }
   },
   {

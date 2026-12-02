@@ -314,7 +314,7 @@ export function isCustomGrokBaseUrl(value: unknown): boolean {
 
 export interface GrokBaseUrlPreset {
   /** i18n 子键：admin.accounts.grokCustomBaseUrl.presets.<labelKey> */
-  labelKey?: 'cli' | 'official'
+  labelKey?: 'cli' | 'official' | 'hajimi'
   /** 字面标签（如区域标识 us-east-1），专有名词不参与 i18n */
   label?: string
   url: string

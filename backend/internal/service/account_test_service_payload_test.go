@@ -25,8 +25,9 @@ func TestCreateTestPayload_Temperature(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
-			payload, err := createTestPayload(tt.model)
+			payload, err := createTestPayload(tt.model, "  smoke test  ")
 			require.NoError(t, err)
+			require.Equal(t, "smoke test", payload["messages"].([]map[string]any)[0]["content"].([]map[string]any)[0]["text"])
 
 			temperature, present := payload["temperature"]
 			require.Equal(t, tt.wantTemperature, present)
@@ -48,7 +49,9 @@ func TestBuildBedrockTestPayload_Temperature(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
-			_, present := buildBedrockTestPayload(tt.model)["temperature"]
+			payload := buildBedrockTestPayload(tt.model, "")
+			require.Equal(t, "hello", payload["messages"].([]map[string]any)[0]["content"].([]map[string]any)[0]["text"])
+			_, present := payload["temperature"]
 			require.Equal(t, tt.wantTemperature, present)
 		})
 	}

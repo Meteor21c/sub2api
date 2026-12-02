@@ -683,6 +683,15 @@ func (a *Account) SharedSnapshotCurrent() bool {
 }
 
 func (a *Account) resolveModelMapping(rawMapping map[string]any) map[string]string {
+	if IsHajimiVideoAccount(a) {
+		mapping := make(map[string]string)
+		for model, target := range rawMapping {
+			if target, ok := target.(string); ok && model == target && IsHajimiVideoModel(model) {
+				mapping[model] = model
+			}
+		}
+		return mapping
+	}
 	if a.Credentials == nil {
 		// Antigravity 平台使用默认映射
 		if a.Platform == domain.PlatformAntigravity {
@@ -971,6 +980,9 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 }
 
 func (a *Account) isModelMappingSupported(requestedModel string) bool {
+	if IsHajimiVideoAccount(a) {
+		return hajimiVideoModelMapped(a, requestedModel)
+	}
 	// 透传模式仅替换认证、模型语义交由上游决定，因此除下面 OAuth 的异族厂商模型外放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被
@@ -1948,7 +1960,7 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if a.IsGrok() {
 		switch capability {
 		case OpenAIEndpointCapabilityChatCompletions:
-			return true
+			return !IsHajimiVideoAccount(a)
 		case OpenAIEndpointCapabilityGrokMediaGeneration:
 			eligible, reason := a.GrokMediaGenerationEligibility()
 			// Unobserved OAuth accounts remain scheduler candidates only so the

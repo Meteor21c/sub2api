@@ -1,7 +1,7 @@
 <template>
   <div class="flex flex-wrap gap-2">
     <button
-      v-for="preset in GROK_BASE_URL_PRESETS"
+      v-for="preset in presets"
       :key="preset.url"
       type="button"
       data-testid="grok-base-url-preset"
@@ -14,16 +14,22 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GROK_BASE_URL_PRESETS, type GrokBaseUrlPreset } from './credentialsBuilder'
+import { HAJIMI_VIDEO_ORIGIN } from './hajimiVideoTariffs'
 
 // Grok 快捷端点：点击把预设地址填入调用方的输入框。
 // 仅是快速填充，不限制可填值——输入框仍接受任意第三方转发地址。
 const emit = defineEmits<{
   (e: 'select', url: string): void
 }>()
+const props = defineProps<{ includeHajimi?: boolean }>()
 
 const { t } = useI18n()
+const presets = computed<GrokBaseUrlPreset[]>(() => props.includeHajimi
+  ? [...GROK_BASE_URL_PRESETS, { labelKey: 'hajimi', url: HAJIMI_VIDEO_ORIGIN }]
+  : GROK_BASE_URL_PRESETS)
 
 const presetLabel = (preset: GrokBaseUrlPreset) =>
   preset.label ?? t(`admin.accounts.grokCustomBaseUrl.presets.${preset.labelKey}`)

@@ -262,6 +262,7 @@ func ProvideAccountUsageService(
 
 func ProvideAccountTestService(
 	accountRepo AccountRepository,
+	groupRepo GroupRepository,
 	geminiTokenProvider *GeminiTokenProvider,
 	claudeTokenProvider *ClaudeTokenProvider,
 	grokTokenProvider *GrokTokenProvider,
@@ -270,8 +271,10 @@ func ProvideAccountTestService(
 	cfg *config.Config,
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
+	gatewayService *GatewayService,
 	settingService *SettingService,
 	pluginManager *PluginManager,
+	billingService *BillingService,
 ) *AccountTestService {
 	service := NewAccountTestService(
 		accountRepo,
@@ -284,9 +287,12 @@ func ProvideAccountTestService(
 		tlsFPProfileService,
 	)
 	service.agentIdentityWS = openAIGatewayService
+	service.SetGroupTestDependencies(groupRepo, gatewayService)
 	service.SetOpenAIGatewayService(openAIGatewayService)
+	service.SetGatewayService(gatewayService)
 	service.SetSettingService(settingService)
 	service.SetPluginManager(pluginManager)
+	service.SetBillingService(billingService)
 	return service
 }
 
@@ -924,6 +930,8 @@ var ProviderSet = wire.NewSet(
 	ProvideRateLimitService,
 	ProvideAccountUsageService,
 	ProvideAccountTestService,
+	ProvideAvailabilityV2Service,
+	NewModelTestService,
 	ProvideUpstreamBillingProbeService,
 	ProvideOllamaCloudUsageService,
 	ProvideOpenCodeGoUsageService,
@@ -991,6 +999,8 @@ var ProviderSet = wire.NewSet(
 	ProvidePaymentOrderExpiryService,
 	ProvideBalanceNotifyService,
 	ProvideChannelMonitorService,
+	ProvideBusinessMonitorService,
+	NewCanvasPilotService,
 	ProvideChannelMonitorRunner,
 	NewChannelMonitorQuotaFetcher,
 	ProvideChannelMonitorV2Service,
@@ -1103,4 +1113,11 @@ func ProvideClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeT
 	s := NewClaudeResetCreditService(accounts, tokens, proxies, settings)
 	s.ConfigureRedemption(idem, locks)
 	return s
+}
+
+// ProvideBusinessMonitorService starts the low-frequency owner-only finance sampler.
+func ProvideBusinessMonitorService(db *sql.DB) *BusinessMonitorService {
+	svc := NewBusinessMonitorService(db)
+	svc.Start()
+	return svc
 }

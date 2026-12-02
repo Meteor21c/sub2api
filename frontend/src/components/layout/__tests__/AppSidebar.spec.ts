@@ -63,6 +63,14 @@ describe('AppSidebar header styles', () => {
   })
 })
 
+describe('AppSidebar promotion entries', () => {
+  it('shares the bottom promotion area between MeteorAgent and the shop', () => {
+    expect(componentSource).toContain('<MeteorAgentPromo')
+    expect(componentSource).toContain(':compact="!sidebarCollapsed"')
+    expect(componentSource).toContain('<ShopPromo variant="sidebar" :collapsed="sidebarCollapsed" />')
+  })
+})
+
 describe('AppSidebar subscription feature flag', () => {
   it('gates the My Subscriptions entry behind the subscription public-settings flag', () => {
     expect(componentSource).toContain('const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)')
@@ -88,5 +96,13 @@ describe('AppSidebar MCP entry', () => {
     expect(componentSource).toMatch(/path: '\/settings\/mcp'[^\n]*icon: MCPIcon, featureFlag: flagMCP/)
     expect(componentSource).toMatch(/if \(flagMCP\(\)\) filtered\.push\(\{ path: '\/settings\/mcp'[^\n]*icon: MCPIcon/)
     expect(componentSource).not.toMatch(/path: '\/settings\/mcp'[^\n]*PluginIcon/)
+  })
+})
+
+describe('AppSidebar retired media entry', () => {
+  it('filters the old video menu from both navigation areas and keeps the Studio entry', () => {
+    expect(componentSource).toMatch(/visibility === 'user'[^\n]+!isLegacyVideoGenerationMenu\(item\)/)
+    expect(componentSource).toMatch(/visibility === 'admin'[^\n]+!isLegacyVideoGenerationMenu\(item\)/)
+    expect(componentSource).toMatch(/path: '\/studio'[^\n]+流星创作台/)
   })
 })

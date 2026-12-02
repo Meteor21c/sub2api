@@ -69,6 +69,7 @@ export default {
     contactSupport: '联系客服',
     add: '添加',
     invalidEmail: '请输入有效的邮箱地址',
+    invalidNumber: '请输入有效数字',
     optional: '可选',
     selectOption: '请选择',
     searchPlaceholder: '搜索...',
@@ -182,6 +183,7 @@ export default {
     modelPlaza: '模型广场',
     subscriptions: '订阅管理',
     accounts: '账号管理',
+    channelTest: '可用性测试',
     plugins: '插件管理',
     proxies: 'IP管理',
     redeemCodes: '兑换码',
@@ -218,6 +220,18 @@ export default {
 
   // Auth
   auth: {
+    magent: {
+      title: '连接 MeteorAgent',
+      account: '当前账户 {email}',
+      compareCode: '请确认此代码和你刚刚打开的 Magent 登录窗口一致。',
+      access: '确认后，此 Magent 将登录你的流星 API 账户并同步 API Key。',
+      approve: '确认登录',
+      cancel: '取消',
+      approved: '已确认登录，可以关闭此页面并返回 Magent。',
+      denied: '已取消登录，可以关闭此页面。',
+      expired: '此登录请求已失效，请返回 Magent 重新发起。',
+      failed: '暂时无法确认，请稍后重试。'
+    },
     welcomeBack: '欢迎回来',
     signInToAccount: '登录您的账户以继续',
     signIn: '登录',
@@ -234,6 +248,7 @@ export default {
     rememberMe: '记住我',
     dontHaveAccount: '还没有账户？',
     alreadyHaveAccount: '已有账户？',
+    registrationScheduleClosed: '注册开放时间：每天 {start}–{end}（北京时间），请在开放时间内注册。',
     registrationDisabled: '注册功能暂时关闭，请联系管理员。',
     emailLabel: '邮箱',
     emailPlaceholder: '请输入邮箱',

@@ -33,11 +33,25 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	{
+		if h.ModelTest != nil {
+			tests := admin.Group("/model-tests")
+			tests.GET("/plans", h.ModelTest.AdminPlans)
+			tests.GET("/groups", h.ModelTest.AdminGroups)
+			tests.GET("/jobs", h.ModelTest.AdminJobs)
+			tests.GET("/jobs/:id", h.ModelTest.AdminJobDetail)
+			tests.DELETE("/jobs/:id", h.ModelTest.DeleteAdminJob)
+			tests.POST("/jobs/:id/retry", h.ModelTest.RetryAdminJob)
+			tests.POST("/plans/:id/run", h.ModelTest.RunAdminPlan)
+			tests.POST("/plans", h.ModelTest.SavePlan)
+			tests.PUT("/plans/:id", h.ModelTest.SavePlan)
+			tests.DELETE("/plans/:id", h.ModelTest.DeletePlan)
+		}
 		// 部署与运营合规确认
 		registerAdminComplianceRoutes(admin, h)
 
 		// 仪表盘
 		registerDashboardRoutes(admin, h)
+		registerBusinessMonitorRoutes(admin, h)
 
 		// 用户管理
 		registerUserManagementRoutes(admin, h)
@@ -120,6 +134,9 @@ func RegisterAdminRoutes(
 		// 渠道监控
 		registerChannelMonitorRoutes(admin, h, settingService)
 		registerChannelMonitorV2Routes(admin, h, settingService)
+		if h != nil && h.Admin != nil && h.Admin.AvailabilityV2 != nil {
+			registerAvailabilityV2Routes(admin, h)
+		}
 
 		// 风控中心
 		registerContentModerationRoutes(admin, h)
@@ -132,6 +149,18 @@ func RegisterAdminRoutes(
 
 		// 操作审计日志
 		registerAuditLogRoutes(admin, h, stepUpAuth)
+	}
+}
+
+func registerAvailabilityV2Routes(admin *gin.RouterGroup, h *handler.Handlers) {
+	channelTest := admin.Group("/channel-test")
+	{
+		channelTest.GET("/catalog", h.Admin.AvailabilityV2.Catalog)
+		channelTest.GET("/conversations", h.Admin.AvailabilityV2.ListConversations)
+		channelTest.POST("/conversations", h.Admin.AvailabilityV2.CreateConversation)
+		channelTest.GET("/conversations/:id", h.Admin.AvailabilityV2.GetConversation)
+		channelTest.POST("/conversations/:id/turns/stream", h.Admin.AvailabilityV2.StreamTurn)
+		channelTest.POST("/conversations/:id/turns/:turn_id/cancel", h.Admin.AvailabilityV2.CancelTurn)
 	}
 }
 
@@ -339,6 +368,7 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		groups.GET("/live-capability", h.Admin.Group.GetLiveCapability)
 		groups.PUT("/sort-order", h.Admin.Group.UpdateSortOrder)
 		groups.GET("/:id/model-allowlist-candidates", h.Admin.Group.GetGroupModelAllowlistCandidates)
+		groups.POST("/:id/debug-test", h.Admin.Account.DebugTestGroup)
 		groups.GET("/:id/composite-routes", h.Admin.Group.ListCompositeRoutes)
 		groups.POST("/:id/composite-routes", h.Admin.Group.CreateCompositeRoute)
 		groups.POST("/:id/composite-routes/preview", h.Admin.Group.PreviewCompositeRoute)
@@ -397,6 +427,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/opencode-go-usage/refresh", h.Admin.Account.RefreshOpenCodeGoUsage)
 		accounts.DELETE("/:id", h.Admin.Account.Delete)
 		accounts.POST("/:id/test", h.Admin.Account.Test)
+		accounts.POST("/:id/debug-test", h.Admin.Account.DebugTest)
 		accounts.POST("/:id/recover-state", h.Admin.Account.RecoverState)
 		accounts.POST("/:id/refresh", h.Admin.Account.Refresh)
 		accounts.POST("/:id/apply-oauth-credentials", h.Admin.Account.ApplyOAuthCredentials)
@@ -907,4 +938,16 @@ func channelMonitorModeV2Guard(settingService *service.SettingService) gin.Handl
 		}
 		c.Next()
 	}
+}
+
+func registerBusinessMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.BusinessMonitor == nil {
+		return
+	}
+	finance := admin.Group("/business-monitor")
+	finance.GET("/access", h.Admin.BusinessMonitor.Access)
+	finance.GET("/report", h.Admin.BusinessMonitor.Report)
+	finance.GET("/balances", h.Admin.BusinessMonitor.Balances)
+	finance.POST("/refresh", h.Admin.BusinessMonitor.Refresh)
+	finance.PUT("/credit-override", h.Admin.BusinessMonitor.SetCreditOverride)
 }
