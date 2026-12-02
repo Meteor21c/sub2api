@@ -303,7 +303,7 @@ func canonicalHajimiJSONKeys(object gjson.Result) bool {
 
 func collectHajimiVideoReferences(input hajimiVideoCreateInput, spec HajimiVideoModel) ([]hajimiVideoReference, error) {
 	if len(input.References) > 0 && spec.Model != "sd2.5pp" {
-		return nil, errors.New("Send separate images, videos and audios arrays for this model")
+		return nil, errors.New("send separate images, videos and audios arrays for this model")
 	}
 	references := slices.Clone(input.References)
 	for _, field := range []struct {
@@ -348,10 +348,10 @@ func collectHajimiVideoReferences(input hajimiVideoCreateInput, spec HajimiVideo
 		counts[reference.Kind]++
 	}
 	if counts["image"] > limits.Image || counts["video"] > limits.Video || counts["audio"] > limits.Audio {
-		return nil, errors.New("Too many reference images, videos or audio files for the selected model")
+		return nil, errors.New("too many reference images, videos or audio files for the selected model")
 	}
 	if spec.VideoInput.RequiresVisualReference && counts["image"]+counts["video"] == 0 {
-		return nil, errors.New("This video model requires at least one reference image or video")
+		return nil, errors.New("this video model requires at least one reference image or video")
 	}
 	return references, nil
 }
@@ -367,7 +367,7 @@ func readHajimiVideoReferenceURL(raw json.RawMessage) (string, error) {
 	if decoder.Decode(&reference) == nil && canonicalHajimiJSONKeys(gjson.ParseBytes(raw)) && strings.TrimSpace(reference.URL) != "" {
 		return strings.TrimSpace(reference.URL), nil
 	}
-	return "", errors.New("Video references must provide a URL")
+	return "", errors.New("video references must provide a URL")
 }
 
 func validHajimiVideoReference(reference hajimiVideoReference, acceptsData bool) bool {
@@ -421,7 +421,7 @@ func NormalizeHajimiVideoStatus(body []byte, taskID, contentPath string) ([]byte
 	var task hajimiVideoTask
 	if err := json.Unmarshal(body, &task); err != nil || !hajimiVideoTaskIDPattern.MatchString(task.ID) ||
 		(taskID != "" && task.ID != taskID) {
-		return nil, errors.New("Video provider returned an invalid task response")
+		return nil, errors.New("video provider returned an invalid task response")
 	}
 	status := "pending"
 	switch task.Status {
@@ -431,7 +431,7 @@ func NormalizeHajimiVideoStatus(body []byte, taskID, contentPath string) ([]byte
 	case "failed", "expired", "cancelled", "canceled":
 		status = "failed"
 	default:
-		return nil, errors.New("Video provider returned an unknown task status")
+		return nil, errors.New("video provider returned an unknown task status")
 	}
 	value := map[string]any{
 		"id": task.ID, "request_id": task.ID, "object": "video",
@@ -488,7 +488,7 @@ func (s *OpenAIGatewayService) forwardHajimiVideo(
 	}
 	token := strings.TrimSpace(account.GetCredential("api_key"))
 	if token == "" {
-		return nil, errors.New("Video provider credential is unavailable")
+		return nil, errors.New("video provider credential is unavailable")
 	}
 
 	upstreamCtx := ctx
@@ -534,7 +534,7 @@ func (s *OpenAIGatewayService) forwardHajimiVideo(
 		if create {
 			return nil, ErrHajimiVideoCreationUnconfirmed
 		}
-		return nil, errors.New("Video provider request could not be completed")
+		return nil, errors.New("video provider request could not be completed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -561,7 +561,7 @@ func (s *OpenAIGatewayService) forwardHajimiVideo(
 		if create {
 			return nil, ErrHajimiVideoCreationUnconfirmed
 		}
-		return nil, errors.New("Video status response is unavailable")
+		return nil, errors.New("video status response is unavailable")
 	}
 	status, err := NormalizeHajimiVideoStatus(data, taskID, grokMediaContentProxyURL(c, taskID))
 	if err != nil {
@@ -628,10 +628,10 @@ func streamHajimiVideoContent(c *gin.Context, response *http.Response) error {
 	case mediaType == "application/octet-stream":
 		mediaType = "video/mp4"
 	default:
-		return errors.New("Video provider returned an invalid media type")
+		return errors.New("video provider returned an invalid media type")
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
-		return errors.New("Video provider returned an invalid media response")
+		return errors.New("video provider returned an invalid media response")
 	}
 
 	// Forward range and length only. Upstream filenames, URLs and cookies are
