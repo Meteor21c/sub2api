@@ -489,7 +489,8 @@ func TestHandleStreamingResponse_SSEErrorEvent_EmptyDataLine(t *testing.T) {
 	require.Equal(t, "", sseErr.RawData)
 }
 
-// A late upstream error terminates the current stream and returns its usage.
+// A late upstream error after message_start is still typed; the handler
+// completes the current stream and guards against retry after output.
 func TestHandleStreamingResponse_SSEErrorEvent_AfterPartialStreamOutput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newMinimalGatewayService()
@@ -515,12 +516,11 @@ func TestHandleStreamingResponse_SSEErrorEvent_AfterPartialStreamOutput(t *testi
 	_ = pr.Close()
 
 	require.Error(t, err)
-	var failover *UpstreamFailoverError
-	require.False(t, errors.As(err, &failover))
-	require.NotNil(t, result)
-	require.Equal(t, 5, result.usage.InputTokens)
-	require.Equal(t, 1, strings.Count(rec.Body.String(), "event: error"))
-	require.Contains(t, rec.Body.String(), "Rate limited")
+	var streamErr *sseStreamErrorEventError
+	require.ErrorAs(t, err, &streamErr)
+	require.Equal(t, errorJSON, streamErr.RawData)
+	require.Nil(t, result)
+	require.NotContains(t, rec.Body.String(), "event: error")
 	require.Contains(t, rec.Body.String(), "message_start")
 }
 

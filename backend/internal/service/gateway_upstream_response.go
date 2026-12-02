@@ -1233,15 +1233,6 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 					}
 					flushCarry()
-					var streamErr *sseStreamErrorEventError
-					if errors.As(err, &streamErr) && c.Writer.Size() != writerSizeBeforeStream {
-						msg := firstNonEmpty(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage([]byte(streamErr.RawData))), "Upstream stream error")
-						kind := firstNonEmpty(gjson.Get(streamErr.RawData, "error.type").String(), "upstream_error")
-						MarkOpsStreamError(c, kind, msg, http.StatusBadGateway)
-						MarkResponseCommitted(c)
-						sendErrorEvent(kind, msg)
-						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("upstream stream error: %s", msg)
-					}
 					return nil, err
 				}
 

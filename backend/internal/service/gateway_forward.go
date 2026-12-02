@@ -1066,10 +1066,12 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 func (s *GatewayService) sseStreamErrorEventFailover(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, rawData, model string, outputStarted bool) *UpstreamFailoverError {
 	failure := anthropicSSEFailover(rawData)
 	body := failure.ResponseBody
-	semanticStatus := failure.StatusCode
 	if outputStarted {
+		// Preserve the existing committed Anthropic stream error mapping.
+		failure.StatusCode = http.StatusForbidden
 		failure.NextAccountAction = NextAccountStop
 	}
+	semanticStatus := failure.StatusCode
 	if !outputStarted && (semanticStatus == 529 || semanticStatus == http.StatusTooManyRequests) && s.rateLimitService != nil {
 		syntheticResp := &http.Response{
 			StatusCode: semanticStatus,

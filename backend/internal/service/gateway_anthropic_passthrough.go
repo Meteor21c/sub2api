@@ -566,16 +566,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				if clientDisconnected {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, nil
 				}
-				if w.Size() == writerSizeBeforeStream {
-					return nil, &sseStreamErrorEventError{RawData: data}
-				}
-				msg := firstNonEmpty(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage([]byte(data))), "Upstream stream error")
-				kind := firstNonEmpty(gjson.Get(data, "error.type").String(), "upstream_error")
-				MarkOpsStreamError(c, kind, msg, http.StatusBadGateway)
-				MarkResponseCommitted(c)
-				_, _ = io.WriteString(w, buildAnthropicStreamErrorSSE(kind, msg))
-				flusher.Flush()
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("upstream stream error: %s", msg)
+				return nil, &sseStreamErrorEventError{RawData: data}
 			}
 			if hasData {
 				trimmed := strings.TrimSpace(data)

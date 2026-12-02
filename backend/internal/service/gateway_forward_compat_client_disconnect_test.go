@@ -511,7 +511,7 @@ func TestForwardAsCompatStreaming_UpstreamErrorEventFailsOver(t *testing.T) {
 			wantRetry  bool
 		}{
 			{name: "before_output", stream: beforeOutput, wantStatus: 529, wantRetry: true},
-			{name: "after_output", stream: anthropicStreamWithInBandError("Overloaded", ""), wantStatus: 529},
+			{name: "after_output", stream: anthropicStreamWithInBandError("Overloaded", ""), wantStatus: http.StatusForbidden},
 			{name: "permission", stream: `data: {"type":"error","error":{"type":"permission_error","message":"Access denied"}}` + "\n\n", wantStatus: http.StatusForbidden},
 		} {
 			t.Run(endpoint+"/"+tc.name, func(t *testing.T) {
