@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -88,4 +91,115 @@ func TestFZYVideoTokenBillingIsLimitedToTheProviderBridge(t *testing.T) {
 	require.True(t, IsFZYTokenVideoAccount(bridge, "doubao-seedance-2.0-mini"))
 	require.False(t, IsFZYTokenVideoAccount(bridge, "kling-v3"))
 	require.False(t, IsFZYTokenVideoAccount(&Account{Platform: PlatformGrok, Credentials: map[string]any{"base_url": "https://api.x.ai/v1"}}, "doubao-seedance-2.0-mini"))
+}
+
+func TestFZYMarketplaceCatalogCacheCoalescesAndFallsBackToStale(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 6, 10, 30, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	var calls atomic.Int32
+	var mode atomic.Int32 // 0 = ok, 1 = 502, 2 = invalid json
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		switch mode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = fmt.Fprint(w, "upstream down")
+		case 2:
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, `{"code":500,"msg":"busy"}`)
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, fzyPricingFixture)
+		}
+	}))
+	defer server.Close()
+
+	cache := newFZYMarketplaceCatalogCache(3*time.Minute, 15*time.Minute, clock)
+
+	// 1. Concurrent probes coalesce into a single upstream request.
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payload, err := cache.fetch(context.Background(), server.Client(), server.URL, "key-a")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if !strings.Contains(string(payload), "doubao-seedance-2.0-mini") {
+				errs <- fmt.Errorf("unexpected payload")
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.Equal(t, int32(1), calls.Load())
+
+	// 2. Fresh hit skips upstream; distinct API key is isolated.
+	_, err := cache.fetch(context.Background(), server.Client(), server.URL, "key-a")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), calls.Load())
+
+	_, err = cache.fetch(context.Background(), server.Client(), server.URL, "key-b")
+	require.NoError(t, err)
+	require.Equal(t, int32(2), calls.Load())
+
+	// 3. After freshTTL, upstream HTTP 502 falls back to stale cache (< staleTTL).
+	advance(4 * time.Minute)
+	mode.Store(1)
+	payload, err := cache.fetch(context.Background(), server.Client(), server.URL, "key-a")
+	require.NoError(t, err)
+	require.Contains(t, string(payload), "doubao-seedance-2.0-mini")
+	require.Equal(t, int32(3), calls.Load())
+
+	// 4. Invalid code!=200 payload is never cached and also falls back to stale cache.
+	mode.Store(2)
+	payload, err = cache.fetch(context.Background(), server.Client(), server.URL, "key-a")
+	require.NoError(t, err)
+	require.Contains(t, string(payload), "doubao-seedance-2.0-mini")
+	require.Equal(t, int32(4), calls.Load())
+
+	// 5. Past staleTTL, failures fail closed without leaking the API key.
+	advance(12 * time.Minute)
+	mode.Store(1)
+	_, err = cache.fetch(context.Background(), server.Client(), server.URL, "key-a")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "key-a")
+}
+
+func TestFetchFZYVideoMarketplaceClassifiesTimeoutWithoutLeakingKey(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(500 * time.Millisecond):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	_, err := FetchFZYVideoMarketplace(ctx, server.Client(), server.URL, "super-secret-fzy-key")
+	require.Error(t, err)
+	require.Equal(t, "provider marketplace request timed out", err.Error())
+	require.NotContains(t, err.Error(), "super-secret-fzy-key")
 }

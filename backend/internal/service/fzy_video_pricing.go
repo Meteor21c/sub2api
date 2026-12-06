@@ -2,20 +2,25 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"github.com/tidwall/gjson"
+	"golang.org/x/sync/singleflight"
 )
 
 const fzyMarketplaceURL = "https://www.huanchangai.com/admin-api/router/aiModel/marketplace/byApiKey"
@@ -652,17 +657,166 @@ func fzyReferenceContainsVideo(value gjson.Result, kind string) bool {
 	}
 	return false
 }
+const (
+	fzyMarketplaceCacheFreshTTL   = 3 * time.Minute
+	fzyMarketplaceCacheStaleTTL   = 15 * time.Minute
+	fzyMarketplaceCacheMaxEntries = 64
+	fzyMarketplaceFetchTimeout    = 8 * time.Second
+)
+
+var fzyMarketplaceHTTPClient = &http.Client{
+	Timeout: fzyMarketplaceFetchTimeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+type fzyMarketplaceCacheEntry struct {
+	payload   []byte
+	fetchedAt time.Time
+}
+
+type fzyMarketplaceCatalogCache struct {
+	mu       sync.RWMutex
+	entries  map[string]fzyMarketplaceCacheEntry
+	flight   singleflight.Group
+	freshTTL time.Duration
+	staleTTL time.Duration
+	now      func() time.Time
+}
+
+func newFZYMarketplaceCatalogCache(freshTTL, staleTTL time.Duration, now func() time.Time) *fzyMarketplaceCatalogCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &fzyMarketplaceCatalogCache{
+		entries:  make(map[string]fzyMarketplaceCacheEntry),
+		freshTTL: freshTTL,
+		staleTTL: staleTTL,
+		now:      now,
+	}
+}
+
+var defaultFZYMarketplaceCatalogCache = newFZYMarketplaceCatalogCache(fzyMarketplaceCacheFreshTTL, fzyMarketplaceCacheStaleTTL, time.Now)
+
+func fzyMarketplaceCacheKey(marketplaceURL, apiKey string) string {
+	if marketplaceURL == "" {
+		marketplaceURL = fzyMarketplaceURL
+	}
+	sum := sha256.Sum256([]byte(marketplaceURL + "\n" + apiKey))
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *fzyMarketplaceCatalogCache) get(key string) ([]byte, time.Duration, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok {
+		return nil, 0, false
+	}
+	age := c.now().Sub(entry.fetchedAt)
+	if age < 0 {
+		age = 0
+	}
+	return append([]byte(nil), entry.payload...), age, true
+}
+
+func (c *fzyMarketplaceCatalogCache) put(key string, payload []byte) {
+	now := c.now()
+	copied := append([]byte(nil), payload...)
+	c.mu.Lock()
+	if len(c.entries) >= fzyMarketplaceCacheMaxEntries {
+		if _, exists := c.entries[key]; !exists {
+			oldestKey := ""
+			var oldestTime time.Time
+			for k, v := range c.entries {
+				if oldestKey == "" || v.fetchedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.fetchedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(c.entries, oldestKey)
+			}
+		}
+	}
+	c.entries[key] = fzyMarketplaceCacheEntry{payload: copied, fetchedAt: now}
+	c.mu.Unlock()
+}
+
+// fetch coalesces concurrent read-only catalog probes per upstream API key,
+// validates the catalog before caching, and serves bounded stale data during
+// transient upstream hiccups. Paid task creation still uses FetchFZYVideoMarketplace directly.
+func (c *fzyMarketplaceCatalogCache) fetch(ctx context.Context, client *http.Client, marketplaceURL, apiKey string) ([]byte, error) {
+	if strings.TrimSpace(apiKey) == "" {
+		return nil, errors.New("provider API key is missing")
+	}
+	key := fzyMarketplaceCacheKey(marketplaceURL, apiKey)
+	stale, age, hasCached := c.get(key)
+	if hasCached && age < c.freshTTL {
+		return stale, nil
+	}
+	// Detach from caller cancellation so a short client timeout (e.g. 5s probe)
+	// does not abort a shared upstream refresh needed by concurrent callers.
+	resCh := c.flight.DoChan(key, func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), fzyMarketplaceFetchTimeout)
+		defer cancel()
+		payload, err := FetchFZYVideoMarketplace(fetchCtx, client, marketplaceURL, apiKey)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := ParseFZYVideoCatalogBundle(payload, ""); err != nil {
+			return nil, err
+		}
+		c.put(key, payload)
+		return payload, nil
+	})
+	select {
+	case res := <-resCh:
+		if res.Err == nil {
+			if payload, ok := res.Val.([]byte); ok {
+				return append([]byte(nil), payload...), nil
+			}
+		}
+		if hasCached && age < c.staleTTL {
+			return stale, nil
+		}
+		return nil, res.Err
+	case <-ctx.Done():
+		if hasCached && age < c.staleTTL {
+			return stale, nil
+		}
+		return nil, classifyFZYMarketplaceRequestError(ctx, ctx.Err())
+	}
+}
+
+func classifyFZYMarketplaceRequestError(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+		return errors.New("provider marketplace request canceled")
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("provider marketplace request timed out")
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		if dnsErr.IsTimeout {
+			return errors.New("provider marketplace DNS lookup timed out")
+		}
+		return errors.New("provider marketplace DNS lookup failed")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errors.New("provider marketplace network timeout")
+	}
+	return errors.New("provider marketplace request failed")
+}
+
 func FetchFZYVideoMarketplace(ctx context.Context, client *http.Client, marketplaceURL, apiKey string) ([]byte, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, errors.New("provider API key is missing")
 	}
 	if client == nil {
-		client = &http.Client{
-			Timeout: 8 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
+		client = fzyMarketplaceHTTPClient
 	}
 	if marketplaceURL == "" {
 		marketplaceURL = fzyMarketplaceURL
@@ -681,7 +835,7 @@ func FetchFZYVideoMarketplace(ctx context.Context, client *http.Client, marketpl
 	resp, err := client.Do(req)
 	// URL errors may include the API key query. Never wrap them.
 	if err != nil {
-		return nil, errors.New("provider marketplace request failed")
+		return nil, classifyFZYMarketplaceRequestError(ctx, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -708,7 +862,7 @@ func (s *OpenAIGatewayService) FZYVideoCatalog(ctx context.Context, account *Acc
 	if err != nil {
 		return nil, err
 	}
-	payload, err := FetchFZYVideoMarketplace(ctx, nil, "", credential.GetCredential("api_key"))
+	payload, err := defaultFZYMarketplaceCatalogCache.fetch(ctx, nil, "", credential.GetCredential("api_key"))
 	if err != nil {
 		return nil, err
 	}

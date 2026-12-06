@@ -10,6 +10,7 @@ import (
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // FZYVideoPricing exposes a sanitized key-specific preview. Task creation
@@ -28,6 +29,17 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 	model := strings.TrimSpace(c.Query("model"))
 	isCatalog := c.Query("catalog") == "true"
 	isHistory := c.Query("history") == "true"
+	reqLog := requestLogger(
+		c,
+		"handler.openai_gateway.fzy_video_pricing",
+		zap.Int64("user_id", apiKey.User.ID),
+		zap.Int64("api_key_id", apiKey.ID),
+		zap.Any("group_id", apiKey.GroupID),
+		zap.String("model", model),
+		zap.Bool("catalog", isCatalog),
+		zap.Bool("history", isHistory),
+	)
+	setOpsRequestContext(c, model, false)
 	c.Header("Cache-Control", "private, no-store")
 	if isCatalog || service.IsHajimiVideoModel(model) {
 		requestedModel := model
@@ -36,6 +48,7 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 		}
 		account, err := h.gatewayService.HajimiVideoGroupAccount(c.Request.Context(), apiKey.GroupID, requestedModel)
 		if err != nil {
+			reqLog.Warn("hajimi_video.group_account_lookup_failed", zap.Error(err))
 			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Video pricing is temporarily unavailable")
 			return
 		}
@@ -128,6 +141,7 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 	if selection.ReleaseFunc != nil {
 		defer selection.ReleaseFunc()
 	}
+	setOpsSelectedAccount(c, selection.Account.ID, selection.Account.Platform)
 	if !service.IsFZYPricedVideoAccount(selection.Account, model) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Selected video account does not use FZY scenario billing")
 		return
@@ -135,6 +149,10 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 	if isCatalog {
 		catalog, err := h.gatewayService.FZYVideoCatalog(c.Request.Context(), selection.Account, model)
 		if err != nil {
+			reqLog.Warn("fzy_video.catalog_unavailable",
+				zap.Int64("account_id", selection.Account.ID),
+				zap.Error(err),
+			)
 			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Provider video catalog is temporarily unavailable")
 			return
 		}
@@ -143,6 +161,10 @@ func (h *OpenAIGatewayHandler) FZYVideoPricing(c *gin.Context) {
 	}
 	job, err := h.gatewayService.PrepareFZYVideoBilling(c.Request.Context(), selection.Account, apiKey, apiKey.User, model, body)
 	if err != nil {
+		reqLog.Warn("fzy_video.pricing_unavailable",
+			zap.Int64("account_id", selection.Account.ID),
+			zap.Error(err),
+		)
 		h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Provider video pricing is temporarily unavailable")
 		return
 	}
