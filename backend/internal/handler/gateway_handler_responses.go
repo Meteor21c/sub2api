@@ -503,6 +503,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				}
 				return
 			}
+			if h.gatewayService != nil {
+				if preflightErr := h.gatewayService.EnforceRequestPricingPreflight(attemptCtx, c, account, forwardBody, reqModel); preflightErr != nil {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					return
+				}
+			}
 			result, err = h.geminiCompatService.ForwardAsResponses(attemptCtx, c, account, forwardBody)
 		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
@@ -511,6 +519,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 				return
+			}
+			if h.gatewayService != nil {
+				if preflightErr := h.gatewayService.EnforceRequestPricingPreflight(attemptCtx, c, account, forwardBody, reqModel); preflightErr != nil {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					return
+				}
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -682,4 +683,33 @@ func TestGetModelDefaultPricing_OmitsUnsupportedCache1hPrice(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.True(t, body.Data.Found)
 	require.Nil(t, body.Data.CacheWrite1hPrice)
+}
+
+func TestCheckModelsPricing_IdentifiesPricedAndUnpricedModels(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	h := &ChannelHandler{billingService: service.NewBillingService(nil, nil)}
+	router.POST("/channels/pricing/check-models", h.CheckModelsPricing)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/channels/pricing/check-models",
+		strings.NewReader(`{"models":["minimax-m4","totally-unpriced-m9"],"platform":"minimax"}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var body struct {
+		Data struct {
+			Results        []service.ModelPricingCheckItem `json:"results"`
+			UnpricedModels []string                        `json:"unpriced_models"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Data.Results, 2)
+	require.True(t, body.Data.Results[0].Priced)
+	require.False(t, body.Data.Results[1].Priced)
+	require.Equal(t, []string{"totally-unpriced-m9"}, body.Data.UnpricedModels)
 }

@@ -392,6 +392,7 @@
               v-show="modelRestrictionMode === 'whitelist'"
               v-model="allowedModels"
               :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
               :platform="account?.platform || 'anthropic'"
               :account-id="account?.id"
               :show-sync-button="account.platform !== 'grok' || !account.id"
@@ -541,6 +542,12 @@
                   + {{ preset.label }}
                 </button>
               </div>
+              <UnpricedModelsWarning
+                :model-mappings="modelMappings"
+                :group-ids="form.group_ids"
+                :platform="account?.platform || 'anthropic'"
+                class="mt-3"
+              />
             </div>
           </template>
         </div>
@@ -989,6 +996,7 @@
             v-show="modelRestrictionMode === 'whitelist'"
             v-model="allowedModels"
             :model-mappings="modelMappings"
+            :group-ids="form.group_ids"
             :platform="account?.platform || 'anthropic'"
             :account-id="account?.id"
             :show-sync-button="account.platform !== 'grok' || !account.id"
@@ -1110,6 +1118,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              :platform="account?.platform || 'anthropic'"
+              class="mt-3"
+            />
           </div>
         </template>
       </div>
@@ -1259,7 +1273,7 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
+            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :group-ids="form.group_ids" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -1371,6 +1385,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              :platform="account?.platform || 'anthropic'"
+              class="mt-3"
+            />
           </div>
         </div>
       </div>
@@ -1481,7 +1501,7 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" platform="anthropic" />
+            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :group-ids="form.group_ids" platform="anthropic" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
@@ -1513,6 +1533,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              platform="anthropic"
+              class="mt-3"
+            />
           </div>
         </div>
 
@@ -3495,6 +3521,7 @@ import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
+import UnpricedModelsWarning from '@/components/account/UnpricedModelsWarning.vue'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'

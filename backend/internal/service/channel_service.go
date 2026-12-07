@@ -507,6 +507,33 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	return ch.Clone(), nil
 }
 
+// GetGroupsByIDs loads groups by ID for admin pricing coverage checks.
+// Missing or invalid group IDs are skipped best-effort.
+func (s *ChannelService) GetGroupsByIDs(ctx context.Context, ids []int64) ([]*Group, error) {
+	if s == nil || s.groupRepo == nil || len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	groups := make([]*Group, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		group, err := s.groupRepo.GetByID(ctx, id)
+		if err != nil {
+			continue
+		}
+		if group != nil {
+			groups = append(groups, group)
+		}
+	}
+	return groups, nil
+}
+
 // ResponseModelExposedChannels 返回给定渠道 ID 中开启了"向用户显示实际响应模型"的集合。
 // 只读取内存缓存（与网关热路径共用），不会产生额外的数据库查询。
 func (s *ChannelService) ResponseModelExposedChannels(ctx context.Context, ids []int64) map[int64]bool {

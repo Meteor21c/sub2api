@@ -667,3 +667,36 @@ func (h *ChannelHandler) SyncPricingModels(c *gin.Context) {
 	models := h.pricingService.ListModelNamesForPlatform(spec)
 	response.Success(c, gin.H{"models": models})
 }
+
+type checkModelsPricingRequest struct {
+	Models   []string `json:"models" binding:"required,min=1,max=200"`
+	GroupIDs []int64  `json:"group_ids"`
+	Platform string   `json:"platform" binding:"omitempty,max=50"`
+}
+
+// CheckModelsPricing checks whether models resolve to valid billing pricing
+// across the provided groups (Group -> Channel -> LiteLLM -> Fallback).
+// POST /api/v1/admin/channels/pricing/check-models
+func (h *ChannelHandler) CheckModelsPricing(c *gin.Context) {
+	var req checkModelsPricingRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	groups, _ := h.channelService.GetGroupsByIDs(c.Request.Context(), req.GroupIDs)
+	resolver := service.NewModelPricingResolver(h.channelService, h.billingService)
+	results := service.CheckModelPricingCoverage(c.Request.Context(), resolver, req.Models, groups, req.Platform)
+
+	unpriced := make([]string, 0)
+	for _, item := range results {
+		if !item.Priced {
+			unpriced = append(unpriced, item.Model)
+		}
+	}
+
+	response.Success(c, gin.H{
+		"results":         results,
+		"unpriced_models": unpriced,
+	})
+}

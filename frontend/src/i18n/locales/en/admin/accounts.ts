@@ -894,6 +894,10 @@ export default {
       modelWildcardNotSupported: 'Wildcards are not supported in the model whitelist. Enter an exact model name.',
       modelMappingConflict: 'A mapping already exists for {from} → {to}. Modify or remove it under Model Mapping before adding this whitelist model',
       modelCount: '{count} models',
+      unpricedModelBadge: 'Unpriced',
+      unpricedModelsTitle: '{count} unpriced model(s) detected',
+      unpricedModelsHint:
+        'The following models have no pricing in the catalog, bound group, or channel. The gateway will reject requests for them (HTTP 400) before calling upstream to prevent unbilled usage. Configure pricing in Channels or Group Pricing first:',
       poolMode: 'Pool Mode',
       poolModeHint: 'Enable when upstream is an account pool; errors won\'t mark local account status',
       poolModeInfo:

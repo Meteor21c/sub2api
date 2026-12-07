@@ -1010,6 +1010,10 @@ export default {
       modelWildcardNotSupported: '模型白名单不支持通配符，请输入完整的模型名称。',
       modelMappingConflict: '该模型已配置映射 {from} → {to}，请在模型映射中修改或删除后再添加白名单模型',
       modelCount: '{count} 个模型',
+      unpricedModelBadge: '未定价',
+      unpricedModelsTitle: '发现 {count} 个未配置定价的模型',
+      unpricedModelsHint:
+        '以下模型在价格目录、当前分组或渠道中均无有效定价。保存后网关将在请求前直接拦截（HTTP 400）以防止免费放行，请先前往「渠道管理」或「分组定价」补全价格：',
       poolMode: '池模式',
       poolModeHint: '上游为账号池时启用，错误不标记本地账号状态',
       poolModeInfo:

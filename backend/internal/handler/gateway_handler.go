@@ -509,6 +509,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
+			if h.gatewayService != nil {
+				if preflightErr := h.gatewayService.EnforceRequestPricingPreflight(requestCtx, c, account, body, reqModel); preflightErr != nil {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					return
+				}
+			}
 			if account.Platform == service.PlatformAntigravity {
 				result, err = h.antigravityGatewayService.ForwardGemini(
 					requestCtx,
@@ -1086,6 +1094,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
+				if h.gatewayService != nil {
+					if preflightErr := h.gatewayService.EnforceRequestPricingPreflight(requestCtx, c, account, attemptBody, reqModel); preflightErr != nil {
+						if accountReleaseFunc != nil {
+							accountReleaseFunc()
+						}
+						return
+					}
+				}
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
 			} else if canCrossFamilyDispatch && account.Platform == service.PlatformGemini {
 				// Gemini 账号经 Gemini 兼容链转换（与非池 gemini 分支同一实现）；generic
@@ -1093,6 +1109,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				if h.geminiCompatService == nil {
 					err = errors.New("gemini compatibility service is not configured")
 				} else {
+					if h.gatewayService != nil {
+						if preflightErr := h.gatewayService.EnforceRequestPricingPreflight(requestCtx, c, account, attemptBody, reqModel); preflightErr != nil {
+							if accountReleaseFunc != nil {
+								accountReleaseFunc()
+							}
+							return
+						}
+					}
 					result, err = h.geminiCompatService.Forward(requestCtx, c, account, attemptBody)
 				}
 			} else if canCrossFamilyDispatch && compositePoolAccountDelegatesToOpenAI(account) {

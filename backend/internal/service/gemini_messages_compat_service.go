@@ -1028,7 +1028,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	clientDisconnect := false
 	streamFinished := false
 	var streamErr error
-	if useUpstreamStream {
+	if useUpstreamStream && !(req.Stream && renderWithAntigravity) {
 		if err := s.prepareGeminiTextStream(ctx, c, resp, account, geminiReq, originalModel, mappedModel, requestID); err != nil {
 			return nil, err
 		}
@@ -2243,7 +2243,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 	}
 
-	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions)
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions, false)
 	if err != nil {
 		return nil, err
 	}

@@ -1077,13 +1077,13 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*antigravityStreamResult, error) {
 	return streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.settingService.cfg, func(line string) {
 		s.observeAntigravityGeminiSSELine(c, line)
-	}, antigravity.ResponseTransformOptions{})
+	}, antigravity.ResponseTransformOptions{}, true)
 }
 
 // streamGeminiSSEAsClaude 把上游 Gemini SSE 转换为 Claude SSE 写给客户端。
 // 每读到一行上游 SSE 先交给 observeLine，由调用方记录它需要的上游信息。
 // opts 与非流式 antigravity.TransformGeminiToClaudeWithOptions 的选项含义相同；零值不改变输出。
-func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, cfg *config.Config, observeLine func(line string), opts antigravity.ResponseTransformOptions) (*antigravityStreamResult, error) {
+func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string, cfg *config.Config, observeLine func(line string), opts antigravity.ResponseTransformOptions, interceptNonRetryableSignals bool) (*antigravityStreamResult, error) {
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
@@ -1252,15 +1252,17 @@ func streamGeminiSSEAsClaude(c *gin.Context, resp *http.Response, startTime time
 				if sig.retryableStreamError() && antigravityStreamMayFailover(c, writerSizeBefore, cw.Disconnected()) {
 					return nil, newGeminiStreamFailover(sig)
 				}
-				message := markAntigravityStreamFailure(c, sig)
-				if !cw.Disconnected() {
-					if !c.Writer.Written() {
-						c.Writer.Header().Del("Content-Type")
+				if interceptNonRetryableSignals {
+					message := markAntigravityStreamFailure(c, sig)
+					if !cw.Disconnected() {
+						if !c.Writer.Written() {
+							c.Writer.Header().Del("Content-Type")
+						}
+						MarkResponseCommitted(c)
+						writeGatewayErrorResponse(c, sig.Status, geminiSignalOpsErrorType(sig.Status), message)
 					}
-					MarkResponseCommitted(c)
-					writeGatewayErrorResponse(c, sig.Status, geminiSignalOpsErrorType(sig.Status), message)
+					return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, errors.New(message)
 				}
-				return &antigravityStreamResult{usage: finishUsage(), firstTokenMs: firstTokenMs, clientDisconnect: cw.Disconnected()}, errors.New(message)
 			}
 
 			// 处理 SSE 行，转换为 Claude 格式

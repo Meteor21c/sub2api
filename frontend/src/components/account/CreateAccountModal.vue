@@ -1814,6 +1814,7 @@
               <ModelWhitelistSelector
                 v-model="allowedModels"
                 :model-mappings="modelMappings"
+                :group-ids="form.group_ids"
                 :platform="form.platform"
                 :sync-credentials="syncPreviewCredentials"
                 @upstream-synced="upstreamModelsPreviewed = true"
@@ -1929,6 +1930,12 @@
                   + {{ preset.label }}
                 </button>
               </div>
+              <UnpricedModelsWarning
+                :model-mappings="modelMappings"
+                :group-ids="form.group_ids"
+                :platform="form.platform"
+                class="mt-3"
+              />
             </div>
           </template>
         </div>
@@ -2344,6 +2351,7 @@
             <ModelWhitelistSelector
               v-model="allowedModels"
               :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
               platform="anthropic"
               :sync-credentials="syncPreviewCredentials"
               @upstream-synced="upstreamModelsPreviewed = true"
@@ -2379,6 +2387,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              platform="anthropic"
+              class="mt-3"
+            />
           </div>
         </div>
 
@@ -2687,6 +2701,7 @@
             <ModelWhitelistSelector
               v-model="allowedModels"
               :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
               :platform="form.platform"
               :sync-credentials="syncPreviewCredentials"
               @upstream-synced="upstreamModelsPreviewed = true"
@@ -2775,6 +2790,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              :platform="form.platform"
+              class="mt-3"
+            />
           </div>
         </template>
       </div>
@@ -4363,6 +4384,7 @@ import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
+import UnpricedModelsWarning from '@/components/account/UnpricedModelsWarning.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'

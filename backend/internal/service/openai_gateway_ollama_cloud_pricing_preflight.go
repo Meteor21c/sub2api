@@ -29,9 +29,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 )
 
 // openAIOllamaCloudUnpricedModelError 标记 ollama_cloud 出站模型名在计费同一条
@@ -136,9 +139,16 @@ func writeServiceLocalInvalidRequestResponse(c *gin.Context, message string) {
 		return
 	}
 	MarkResponseCommitted(c)
+	path := ""
+	if c.Request != nil && c.Request.URL != nil {
+		path = c.Request.URL.Path
+	}
 	payload := gin.H{"error": gin.H{"type": "invalid_request_error", "message": message}}
-	if c.Request != nil && c.Request.URL != nil && strings.Contains(c.Request.URL.Path, "/messages") {
+	switch {
+	case strings.Contains(path, "/messages"):
 		payload = gin.H{"type": "error", "error": gin.H{"type": "invalid_request_error", "message": message}}
+	case strings.Contains(path, "/v1beta/"):
+		payload = gin.H{"error": gin.H{"code": http.StatusBadRequest, "message": message, "status": "INVALID_ARGUMENT"}}
 	}
 	c.JSON(http.StatusBadRequest, payload)
 }
@@ -172,8 +182,12 @@ func (s *OpenAIGatewayService) ollamaCloudModelUnpricedForBilling(ctx context.Co
 	return ollamaCloudModelUnpricedForBilling(ctx, s.resolver, model)
 }
 
-// ollamaCloudModelUnpricedForBilling 是 OpenAI 网关与 generic 网关共用的无价判定。
-func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPricingResolver, model string) bool {
+// modelUnpricedForBilling reports whether a model lacks pricing on the unified
+// billing resolution chain (Group -> Channel -> LiteLLM -> Fallback).
+// Non-token billing modes (per_request / image / video) are priced via per-request
+// logic and are never considered unpriced here. Explicit $0 token rates (BasePricing != nil)
+// also count as priced.
+func modelUnpricedForBilling(ctx context.Context, resolver *ModelPricingResolver, model string, requireExplicitClaudeRate bool) bool {
 	if resolver == nil {
 		return false
 	}
@@ -189,7 +203,8 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 	}
 	// 与 RecordUsage 的 dropUnpricedClaudeBillingCandidates 对齐：ollama_cloud 上游不按全局
 	// Claude 价卡对 claude-* 出站名计费，仅分组/渠道显式配置了单价卡（排除纯倍率卡）时放行。
-	if strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude") &&
+	if requireExplicitClaudeRate &&
+		strings.Contains(strings.ToLower(strings.TrimSpace(model)), "claude") &&
 		!hasExplicitChannelOrGroupRate(resolved) {
 		return true
 	}
@@ -205,56 +220,163 @@ func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPric
 	return resolver.GetIntervalPricing(resolved, 1) == nil
 }
 
-// enforceOllamaCloudRequestPricingPreflight 在上游 I/O 之前对 ollama_cloud 出站做
-// 定价预检。未定价时写出 400 并返回类型化错误，调用方原样 `return nil, err` 即可
-// 终止本次出站（构造的请求不会发出，上游零调用）。非 ollama_cloud 账号、出站
-// body 缺模型名（无法判定，交由计费侧零成本告警观测）一律放行。
-func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte) error {
-	if account == nil || !account.IsOllamaCloud() {
+// ollamaCloudModelUnpricedForBilling 是 OpenAI 网关与 generic 网关共用的无价判定。
+func ollamaCloudModelUnpricedForBilling(ctx context.Context, resolver *ModelPricingResolver, model string) bool {
+	return modelUnpricedForBilling(ctx, resolver, model, true)
+}
+
+func pricingPreflightContextForAccount(ctx context.Context, account *Account) context.Context {
+	if ctx == nil || account == nil {
+		return ctx
+	}
+	group := ollamaCloudBillingGroupFromContext(ctx)
+	if group == nil || group.Platform != PlatformComposite {
+		return ctx
+	}
+	if _, ok := ResolvedTargetPlatformFromContext(ctx); ok {
+		return ctx
+	}
+	if isConcreteRequestPlatform(account.Platform) {
+		return WithResolvedTargetPlatform(ctx, account.Platform)
+	}
+	return ctx
+}
+
+func collectRequestPricingPreflightCandidates(ctx context.Context, c *gin.Context, resolver *ModelPricingResolver, account *Account, outboundModel, fallbackModel string) []string {
+	candidates := make([]string, 0, 4)
+	seen := make(map[string]struct{}, 4)
+	add := func(m string) {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, trimmed)
+	}
+
+	add(outboundModel)
+	add(fallbackModel)
+	if account != nil && strings.TrimSpace(fallbackModel) != "" {
+		add(account.GetMappedModel(fallbackModel))
+	}
+	requestedModel := ""
+	if c != nil {
+		requestedModel = strings.TrimSpace(c.GetString("ops_model"))
+		add(requestedModel)
+	}
+	if resolver != nil && resolver.channelService != nil {
+		if group := ollamaCloudBillingGroupFromContext(ctx); group != nil {
+			for _, src := range []string{requestedModel, strings.TrimSpace(fallbackModel)} {
+				if src == "" {
+					continue
+				}
+				if mapped := resolver.channelService.ResolveChannelMapping(ctx, group.ID, src); mapped.Mapped {
+					add(mapped.MappedModel)
+				}
+			}
+		}
+	}
+	return candidates
+}
+
+func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg *config.Config, resolver *ModelPricingResolver, account *Account, body []byte, fallbackModel string) error {
+	if account == nil || resolver == nil {
 		return nil
 	}
-	modelField := gjson.GetBytes(body, "model")
-	if !modelField.Exists() {
-		return nil
-	}
-	model := strings.TrimSpace(modelField.String())
-	if model == "" {
-		err := &openAIOllamaCloudUnpricedModelError{model: ""}
+	// Preserve exact upstream v0.2.28 strict rules for ollama_cloud.
+	if account.IsOllamaCloud() {
+		modelField := gjson.GetBytes(body, "model")
+		model := strings.TrimSpace(modelField.String())
+		if model == "" {
+			model = strings.TrimSpace(fallbackModel)
+		}
+		if model == "" {
+			if !modelField.Exists() {
+				return nil
+			}
+			err := &openAIOllamaCloudUnpricedModelError{model: ""}
+			respondOpenAIOllamaCloudUnpricedModelError(c, err)
+			return err
+		}
+		pricingCtx := pricingPreflightContextForAccount(ctx, account)
+		if !ollamaCloudModelUnpricedForBilling(pricingCtx, resolver, model) {
+			return nil
+		}
+		logger.L().Warn("gateway.pricing_preflight_rejected_unpriced_model",
+			zap.Int64("account_id", account.ID),
+			zap.String("platform", account.Platform),
+			zap.String("model", model),
+		)
+		err := &openAIOllamaCloudUnpricedModelError{model: model}
 		respondOpenAIOllamaCloudUnpricedModelError(c, err)
 		return err
 	}
-	if !s.ollamaCloudModelUnpricedForBilling(ctx, model) {
+
+	// Simple mode does not bill user balance.
+	if cfg != nil && cfg.RunMode == config.RunModeSimple {
 		return nil
 	}
-	err := &openAIOllamaCloudUnpricedModelError{model: model}
+
+	modelField := gjson.GetBytes(body, "model")
+	outboundModel := strings.TrimSpace(modelField.String())
+	if outboundModel == "" && strings.TrimSpace(fallbackModel) == "" {
+		return nil
+	}
+
+	pricingCtx := pricingPreflightContextForAccount(ctx, account)
+	candidates := collectRequestPricingPreflightCandidates(pricingCtx, c, resolver, account, outboundModel, fallbackModel)
+	if len(candidates) == 0 {
+		return nil
+	}
+	for _, candidate := range candidates {
+		if !modelUnpricedForBilling(pricingCtx, resolver, candidate, false) {
+			return nil
+		}
+	}
+
+	primaryModel := candidates[0]
+	var groupID int64
+	if group := ollamaCloudBillingGroupFromContext(pricingCtx); group != nil {
+		groupID = group.ID
+	}
+	logger.L().Warn("gateway.pricing_preflight_rejected_unpriced_model",
+		zap.Int64("account_id", account.ID),
+		zap.String("platform", account.Platform),
+		zap.Int64("group_id", groupID),
+		zap.String("model", primaryModel),
+		zap.Strings("candidates", candidates),
+	)
+	err := &openAIOllamaCloudUnpricedModelError{model: primaryModel}
 	respondOpenAIOllamaCloudUnpricedModelError(c, err)
 	return err
 }
 
-// enforceOllamaCloudRequestPricingPreflight 是 generic 网关（composite 跨族账号池经
-// Anthropic 协议链服务 ollama_cloud 账号）的同一预检：在上游 I/O 之前拒绝无价出站模型，
-// 与 OpenAI 网关共用 respondOpenAIOllamaCloudUnpricedModelError（信封按入站协议选择）。
+// enforceOllamaCloudRequestPricingPreflight 在上游 I/O 之前对所有平台的出站请求做
+// 定价预检。未定价时写出 400 并返回类型化错误，调用方原样 `return nil, err` 即可
+// 终止本次出站（构造的请求不会发出，上游零调用）。
+func (s *OpenAIGatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte) error {
+	if s == nil {
+		return nil
+	}
+	return enforceRequestPricingPreflightCore(ctx, c, s.cfg, s.resolver, account, body, "")
+}
+
+// enforceOllamaCloudRequestPricingPreflight 是 generic 网关的同一请求期定价预检：
+// 在上游 I/O 之前拒绝无价出站模型，与 OpenAI 网关共用 respondOpenAIOllamaCloudUnpricedModelError。
 func (s *GatewayService) enforceOllamaCloudRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte, fallbackModel string) error {
-	if s == nil || account == nil || !account.IsOllamaCloud() {
+	if s == nil {
 		return nil
 	}
-	modelField := gjson.GetBytes(body, "model")
-	model := strings.TrimSpace(modelField.String())
-	if model == "" {
-		model = strings.TrimSpace(fallbackModel)
-	}
-	if model == "" {
-		if !modelField.Exists() {
-			return nil
-		}
-		err := &openAIOllamaCloudUnpricedModelError{model: ""}
-		respondOpenAIOllamaCloudUnpricedModelError(c, err)
-		return err
-	}
-	if !ollamaCloudModelUnpricedForBilling(ctx, s.resolver, model) {
-		return nil
-	}
-	err := &openAIOllamaCloudUnpricedModelError{model: model}
-	respondOpenAIOllamaCloudUnpricedModelError(c, err)
-	return err
+	return enforceRequestPricingPreflightCore(ctx, c, s.cfg, s.resolver, account, body, fallbackModel)
+}
+
+// EnforceRequestPricingPreflight exports the request-time unpriced-model gate for
+// handlers dispatching to compatibility gateways (Gemini / Antigravity) that do not
+// directly hold a ModelPricingResolver.
+func (s *GatewayService) EnforceRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte, fallbackModel string) error {
+	return s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body, fallbackModel)
 }
