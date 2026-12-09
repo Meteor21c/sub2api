@@ -429,6 +429,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		SetOpsUpstreamModel(c, upstreamModel)
+		if unpricedErr := s.checkOpenAIRequestPricingPreflight(ctx, c, account, normalized, upstreamModel); unpricedErr != nil {
+			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, unpricedErr.Error(), unpricedErr)
+		}
 		if isCodexCLI && codexImageGenerationExplicitToolPolicy == codexImageGenerationExplicitToolPolicyStrip {
 			if stripped, changed, stripErr := stripOpenAIImageGenerationToolsFromRawPayload(normalized); stripErr != nil {
 				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", stripErr)
@@ -910,6 +913,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if responseID != "" && stateStore != nil {
 				ttl := s.openAIWSResponseStickyTTL()
 				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
+				s.bindHTTPResponseOwnerFromContext(ctx, c, groupID, account.ID, responseID)
 			}
 			nextClientMessage, readErr := readClientMessage()
 			if readErr != nil {
@@ -1160,6 +1164,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 		responseID := ""
 		usage := OpenAIUsage{}
+		var partialOutputBytes int64
 		imageCounter := newOpenAIImageOutputCounter()
 		var firstTokenMs *int
 		reqStream := openAIWSPayloadBoolFromRaw(payload, "stream", true)
@@ -1187,11 +1192,63 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				mappedModelBytes = []byte(mappedModel)
 			}
 		}
+		buildPartialDisconnectResult := func() *OpenAIForwardResult {
+			if !wroteDownstream && !openAIUsageHasAnyTokens(usage) && imageCounter.Count() == 0 {
+				return nil
+			}
+			partialUsage := usage
+			if !openAIUsageHasAnyTokens(partialUsage) && partialOutputBytes > 0 {
+				estimatedOut := int((partialOutputBytes + 3) / 4)
+				if estimatedOut < 1 {
+					estimatedOut = 1
+				}
+				estimatedIn := 0
+				if payloadBytes > 0 {
+					estimatedIn = (payloadBytes + 3) / 4
+					if estimatedIn < 1 {
+						estimatedIn = 1
+					}
+				}
+				partialUsage = OpenAIUsage{
+					InputTokens:  estimatedIn,
+					OutputTokens: estimatedOut,
+				}
+			}
+			if !openAIUsageHasAnyTokens(partialUsage) && imageCounter.Count() == 0 {
+				return nil
+			}
+			res := &OpenAIForwardResult{
+				RequestID:                     responseID,
+				Usage:                         partialUsage,
+				Model:                         originalModel,
+				UpstreamModel:                 mappedModel,
+				UpstreamResponseModel:         responseModelObserver.Model(),
+				UpstreamResponseModelConflict: responseModelObserver.Conflict(),
+				UpstreamResponseServiceTier:   responseModelObserver.ServiceTier(),
+				ServiceTier:                   resolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, extractOpenAIServiceTierFromBody(payload)),
+				ReasoningEffort:               ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(payload, mappedModel, originalModel), payload, mappedModel),
+				RequestedReasoningEffort:      requestedReasoningEffort,
+				Stream:                        reqStream,
+				OpenAIWSMode:                  true,
+				UpstreamTerminalEvent:         "client_disconnected",
+				ResponseHeaders:               lease.HandshakeHeaders(),
+				Duration:                      time.Since(turnStart),
+				FirstTokenMs:                  firstTokenMs,
+			}
+			if imgCount := imageCounter.Count(); imgCount > 0 {
+				res.ImageCount = imgCount
+				res.ImageSize = imageSizeTier
+				res.ImageInputSize = imageInputSize
+				res.ImageOutputSizes = imageCounter.Sizes()
+				res.BillingModel = imageBillingModel
+			}
+			return res
+		}
 		for {
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
 			if readErr != nil {
 				lease.MarkBroken()
-				return nil, wrapOpenAIWSIngressTurnError(
+				return buildPartialDisconnectResult(), wrapOpenAIWSIngressTurnError(
 					"read_upstream",
 					fmt.Errorf("read upstream websocket event: %w", readErr),
 					wroteDownstream,
@@ -1331,6 +1388,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			isTokenEvent := isOpenAIWSTokenEvent(eventType)
 			if isTokenEvent {
 				tokenEventCount++
+				if strings.HasSuffix(strings.TrimSpace(eventType), ".delta") {
+					if d := gjson.GetBytes(upstreamMessage, "delta"); d.Exists() {
+						if d.Type == gjson.String {
+							partialOutputBytes += int64(len(d.String()))
+						} else if raw := strings.TrimSpace(d.Raw); raw != "" {
+							partialOutputBytes += int64(len(raw))
+						}
+					}
+				}
 			}
 			isTerminalEvent := isOpenAIWSTerminalEvent(eventType)
 			if isTerminalEvent {
@@ -1385,7 +1451,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 							truncateOpenAIWSLogValue(closeReason, openAIWSHeaderValueMaxLen),
 						)
 					} else {
-						return nil, wrapOpenAIWSIngressTurnError(
+						return buildPartialDisconnectResult(), wrapOpenAIWSIngressTurnError(
 							"write_client",
 							fmt.Errorf("write client websocket event: %w", err),
 							wroteDownstream,
@@ -2090,7 +2156,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				finalErr = unwrapped
 			}
 			if hooks != nil && hooks.AfterTurn != nil {
-				hooks.AfterTurn(turn, nil, finalErr)
+				hooks.AfterTurn(turn, result, finalErr)
 			}
 			sessionLease.MarkBroken()
 			return finalErr
@@ -2139,6 +2205,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if responseID != "" && stateStore != nil {
 			ttl := s.openAIWSResponseStickyTTL()
 			logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
+			s.bindHTTPResponseOwnerFromContext(ctx, c, groupID, account.ID, responseID)
 			stateStore.BindResponseConn(responseID, connID, ttl)
 		}
 		if stateStore != nil && storeDisabled && sessionHash != "" {

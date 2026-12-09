@@ -28,8 +28,9 @@ import (
 )
 
 var (
-	openAIModelDatePattern = regexp.MustCompile(`-\d{8}$`)
-	openAIModelBasePattern = regexp.MustCompile(`^(gpt-\d+(?:\.\d+)?)(?:-|$)`)
+	openAIModelDatePattern    = regexp.MustCompile(`-\d{8}$`)
+	openAIProModelBasePattern = regexp.MustCompile(`^(gpt-\d+(?:\.\d+)?-pro)(?:-|$)`)
+	openAIModelBasePattern    = regexp.MustCompile(`^(gpt-\d+(?:\.\d+)?)(?:-|$)`)
 	// aboveTierPricePattern 匹配 LiteLLM 长上下文绝对价字段名
 	// （input_cost_per_token_above_272k_tokens / output_cost_per_token_above_200k_tokens 等）。
 	// 带 _flex/_priority 服务档后缀的变体与 cache 侧字段不参与阈值/倍率折算。
@@ -1774,6 +1775,12 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 		return openAIGPT56LunaFallbackPricing
 	}
 
+	// Never downgrade -pro models (6x-12x higher cost) to non-pro base fallbacks
+	// or DefaultTestModel when their pro catalog entry is absent.
+	if openAIProModelBasePattern.MatchString(model) {
+		return nil
+	}
+
 	// GPT-5.5 回退到 GPT-5.4 定价
 	if strings.HasPrefix(model, "gpt-5.5") {
 		logger.With(zap.String("component", "service.pricing")).
@@ -1847,13 +1854,24 @@ func (s *PricingService) generateOpenAIModelVariants(model string, datePattern *
 		addVariant(withoutDate)
 	}
 
-	// 2. 提取基础版本号: gpt-5.2-codex -> gpt-5.2
+	// 2. Pro 型号仅归一化到对应的 -pro 基名，绝不剥离 -pro 回退到廉价基础型号
+	if matches := openAIProModelBasePattern.FindStringSubmatch(model); len(matches) > 1 {
+		addVariant(matches[1])
+		if withoutDate != model {
+			if m2 := openAIProModelBasePattern.FindStringSubmatch(withoutDate); len(m2) > 1 {
+				addVariant(m2[1])
+			}
+		}
+		return variants
+	}
+
+	// 3. 提取基础版本号: gpt-5.2-codex -> gpt-5.2
 	// 只匹配纯数字版本号格式 gpt-X 或 gpt-X.Y，不匹配 gpt-4o 这种带字母后缀的
 	if matches := openAIModelBasePattern.FindStringSubmatch(model); len(matches) > 1 {
 		addVariant(matches[1])
 	}
 
-	// 3. 同时去掉日期后再提取基础版本号
+	// 4. 同时去掉日期后再提取基础版本号
 	if withoutDate != model {
 		if matches := openAIModelBasePattern.FindStringSubmatch(withoutDate); len(matches) > 1 {
 			addVariant(matches[1])

@@ -33,7 +33,7 @@ func CheckModelPricingCoverage(
 		ctx = context.Background()
 	}
 	normalizedPlatform := strings.ToLower(strings.TrimSpace(platform))
-	requireExplicitClaudeRate := normalizedPlatform == PlatformOllamaCloud
+	requireExplicitClaudeRate := platformRequiresExplicitClaudeRate(normalizedPlatform)
 
 	results := make([]ModelPricingCheckItem, 0, len(models))
 	seen := make(map[string]struct{}, len(models))
@@ -88,7 +88,7 @@ func CheckModelPricingCoverage(
 			if group.Platform == PlatformComposite && isConcreteRequestPlatform(normalizedPlatform) {
 				groupCtx = WithResolvedTargetPlatform(groupCtx, normalizedPlatform)
 			}
-			groupRequiresExplicitClaude := requireExplicitClaudeRate || group.Platform == PlatformOllamaCloud
+			groupRequiresExplicitClaude := requireExplicitClaudeRate || platformRequiresExplicitClaudeRate(group.Platform)
 			if modelUnpricedForBilling(groupCtx, resolver, model, groupRequiresExplicitClaude) {
 				missingIDs = append(missingIDs, group.ID)
 				if strings.TrimSpace(group.Name) != "" {
@@ -117,4 +117,9 @@ func CheckModelPricingCoverage(
 	}
 
 	return results
+}
+
+func platformRequiresExplicitClaudeRate(platform string) bool {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	return IsCNProvider(p) || p == PlatformOpenCodeGo || p == PlatformOllamaCloud
 }

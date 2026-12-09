@@ -16,16 +16,22 @@ type ServiceTierBillingResolution struct {
 }
 
 // ResolveBillingServiceTier picks the tier to bill. The upstream declaration is
-// trusted only to lower the bill: a request served below the tier it asked for
-// (OpenAI "priority" answered with service_tier "default", Anthropic speed=fast
-// answered with usage.speed "standard") is billed at the cheaper tier. A response
-// that claims a more expensive tier, an unknown one, or none at all leaves the
-// requested tier in place, which is also the behaviour for upstreams that never
-// declare a tier.
+// trusted to lower an elevated requested tier (OpenAI "priority" answered with
+// service_tier "default", Anthropic speed=fast answered with usage.speed
+// "standard"). Conversely, a client-requested discount tier ("flex", 0.5x) is
+// only honoured when the upstream explicitly confirms "flex" in its response;
+// when upstream ignores it, echoes "default", or omits service_tier, billing
+// settles to "default" (1.0x) to prevent universal 50% discount arbitrage.
 func ResolveBillingServiceTier(requested, observed string) ServiceTierBillingResolution {
 	requested = normalizeBillingServiceTier(requested)
 	observed = normalizeBillingServiceTier(observed)
 	resolution := ServiceTierBillingResolution{Requested: requested, Observed: observed, Billing: requested}
+	if requested == "flex" {
+		if observed != "flex" {
+			resolution.Billing = "default"
+		}
+		return resolution
+	}
 	if observed == "" || observed == requested {
 		return resolution
 	}
@@ -66,14 +72,18 @@ func serviceTierCostRank(tier string) (rank int, known bool) {
 // reports default for effective Fast turns, so OAuth-like credentials retain
 // the final outbound tier while still exposing the observed value.
 func ResolveOpenAIServiceTierBilling(account *Account, requested, observed string) ServiceTierBillingResolution {
-	if account != nil && account.IsOpenAIOAuthLike() && codexOAuthResponseTierIsNonAuthoritative(observed) {
+	normalizedRequested := normalizeBillingServiceTier(requested)
+	normalizedObserved := normalizeBillingServiceTier(observed)
+	if account != nil && account.IsOpenAIOAuthLike() &&
+		normalizedRequested != "flex" &&
+		codexOAuthResponseTierIsNonAuthoritative(normalizedObserved) {
 		return ServiceTierBillingResolution{
-			Requested: normalizeBillingServiceTier(requested),
-			Observed:  normalizeBillingServiceTier(observed),
-			Billing:   normalizeBillingServiceTier(requested),
+			Requested: normalizedRequested,
+			Observed:  normalizedObserved,
+			Billing:   normalizedRequested,
 		}
 	}
-	return ResolveBillingServiceTier(requested, observed)
+	return ResolveBillingServiceTier(normalizedRequested, normalizedObserved)
 }
 
 func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
@@ -85,14 +95,14 @@ func codexOAuthResponseTierIsNonAuthoritative(observed string) bool {
 	}
 }
 
-// ApplyOpenAIServiceTierBillingResolution lowers result.ServiceTier only when
-// the selected credential's upstream response tier is authoritative.
+// ApplyOpenAIServiceTierBillingResolution settles result.ServiceTier when
+// billing tier differs from requested tier (downgrade or unconfirmed flex).
 func ApplyOpenAIServiceTierBillingResolution(account *Account, result *OpenAIForwardResult) ServiceTierBillingResolution {
 	if result == nil {
 		return ServiceTierBillingResolution{}
 	}
 	resolution := ResolveOpenAIServiceTierBilling(account, optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
-	if resolution.Downgraded {
+	if resolution.Billing != resolution.Requested {
 		billing := resolution.Billing
 		result.ServiceTier = &billing
 	}
@@ -106,7 +116,7 @@ func ApplyForwardServiceTierBillingResolution(result *ForwardResult) ServiceTier
 		return ServiceTierBillingResolution{}
 	}
 	resolution := ResolveBillingServiceTier(optionalStringValue(result.ServiceTier), result.UpstreamResponseServiceTier)
-	if resolution.Downgraded {
+	if resolution.Billing != resolution.Requested {
 		billing := resolution.Billing
 		result.ServiceTier = &billing
 	}

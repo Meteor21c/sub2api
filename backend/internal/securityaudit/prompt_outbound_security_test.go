@@ -234,3 +234,41 @@ func probeEndpoint(baseURL, token string) UpdateEndpoint {
 		Model: DefaultGuardModel, Token: token, TimeoutMS: 1000, InputLimit: 1024, Enabled: true,
 	}
 }
+
+func TestSecureHTTPClientBlocksMetadataAndStripsAuthOnCrossOriginRedirect(t *testing.T) {
+	client, err := NewSecureHTTPClient(ActiveEndpoint{BaseURL: "http://100.100.100.200", TimeoutMS: 1000})
+	require.NoError(t, err)
+	_, err = client.Get("http://100.100.100.200/latest/meta-data/")
+	require.Error(t, err)
+
+	// Redirect to cloud metadata must be rejected.
+	metaRedirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer metaRedirect.Close()
+	client2, err := NewSecureHTTPClient(ActiveEndpoint{BaseURL: metaRedirect.URL, TimeoutMS: 1000})
+	require.NoError(t, err)
+	_, err = client2.Get(metaRedirect.URL + "/v1/models")
+	require.Error(t, err)
+
+	// Cross-origin redirect must strip Authorization header.
+	var receivedAuth string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v1/models", http.StatusFound)
+	}))
+	defer redirect.Close()
+	client3, err := NewSecureHTTPClient(ActiveEndpoint{BaseURL: redirect.URL, TimeoutMS: 1000})
+	require.NoError(t, err)
+	req, err := http.NewRequest(http.MethodGet, redirect.URL+"/v1/models", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer top-secret-token")
+	resp, err := client3.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	require.Empty(t, receivedAuth, "cross-origin redirect must not forward Authorization header")
+}

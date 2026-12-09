@@ -39,6 +39,9 @@ func (s *OpenAIGatewayService) ForwardEmbeddings(
 	if upstreamModel != originalModel {
 		upstreamBody = ReplaceModelInBody(body, upstreamModel)
 	}
+	if err := s.enforceOpenAIRequestPricingPreflightWithFallback(ctx, c, account, upstreamBody, upstreamModel); err != nil {
+		return nil, err
+	}
 
 	logger.L().Debug("openai embeddings: forwarding",
 		zap.Int64("account_id", account.ID),

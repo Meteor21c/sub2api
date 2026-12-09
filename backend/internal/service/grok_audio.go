@@ -27,6 +27,183 @@ var supportedGrokVoiceHTTPEndpoints = map[string]struct{}{
 	"custom-voices": {},
 }
 
+const (
+	grokCustomVoiceOwnerContextKey = "grok_custom_voice_owner"
+	grokCustomVoiceOwnerKeyPrefix  = "grok_custom_voice:"
+	grokCustomVoiceOwnerTTL        = 30 * 24 * time.Hour
+)
+
+type grokCustomVoiceOwner struct {
+	groupID  *int64
+	userID   int64
+	apiKeyID int64
+}
+
+// SetGrokCustomVoiceOwner records the authenticated downstream tenant for
+// custom-voices creation/listing isolation in ForwardGrokVoice.
+func SetGrokCustomVoiceOwner(c *gin.Context, groupID *int64, userID, apiKeyID int64) {
+	if c == nil || userID <= 0 || apiKeyID <= 0 {
+		return
+	}
+	c.Set(grokCustomVoiceOwnerContextKey, grokCustomVoiceOwner{
+		groupID:  groupID,
+		userID:   userID,
+		apiKeyID: apiKeyID,
+	})
+}
+
+func grokCustomVoiceOwnerFromContext(c *gin.Context) (grokCustomVoiceOwner, bool) {
+	if c == nil {
+		return grokCustomVoiceOwner{}, false
+	}
+	raw, ok := c.Get(grokCustomVoiceOwnerContextKey)
+	if !ok {
+		return grokCustomVoiceOwner{}, false
+	}
+	owner, ok := raw.(grokCustomVoiceOwner)
+	return owner, ok && owner.userID > 0 && owner.apiKeyID > 0
+}
+
+// BindGrokCustomVoiceOwner binds a created xAI custom voice to its owning
+// tenant and upstream account so other tenants sharing the same account cannot
+// enumerate, read, download, modify, or delete it.
+func (s *OpenAIGatewayService) BindGrokCustomVoiceOwner(
+	ctx context.Context,
+	groupID *int64,
+	voiceID string,
+	userID, apiKeyID, accountID int64,
+) error {
+	if s == nil {
+		return nil
+	}
+	voiceID = strings.TrimSpace(voiceID)
+	if voiceID == "" || userID <= 0 || apiKeyID <= 0 {
+		return nil
+	}
+	store := s.getOpenAIWSStateStore()
+	if store == nil {
+		return nil
+	}
+	bindBaseCtx := context.Background()
+	if ctx != nil {
+		bindBaseCtx = context.WithoutCancel(ctx)
+	}
+	bindCtx, cancel := context.WithTimeout(bindBaseCtx, openAIWSStateStoreRedisTimeout)
+	defer cancel()
+	gid := derefGroupID(groupID)
+	key := grokCustomVoiceOwnerKeyPrefix + voiceID
+	if err := store.BindHTTPResponseOwner(bindCtx, gid, key, userID, apiKeyID, grokCustomVoiceOwnerTTL); err != nil {
+		return err
+	}
+	if accountID > 0 {
+		_ = store.BindResponseAccount(bindCtx, gid, key, accountID, grokCustomVoiceOwnerTTL)
+	}
+	return nil
+}
+
+// ValidateAndResolveGrokCustomVoiceAccount verifies that the caller owns the
+// custom voice and returns its bound upstream account ID (0 if unbound).
+func (s *OpenAIGatewayService) ValidateAndResolveGrokCustomVoiceAccount(
+	ctx context.Context,
+	groupID *int64,
+	voiceID string,
+	userID, apiKeyID int64,
+) (int64, bool) {
+	voiceID = strings.TrimSpace(voiceID)
+	if s == nil || voiceID == "" || userID <= 0 || apiKeyID <= 0 {
+		return 0, false
+	}
+	store := s.getOpenAIWSStateStore()
+	if store == nil {
+		return 0, false
+	}
+	gid := derefGroupID(groupID)
+	key := grokCustomVoiceOwnerKeyPrefix + voiceID
+	ownerUserID, ownerAPIKeyID, found, err := store.GetHTTPResponseOwner(ctx, gid, key)
+	if err != nil || !found {
+		return 0, false
+	}
+	if !(ownerUserID == userID || (ownerUserID <= 0 && ownerAPIKeyID == apiKeyID)) {
+		return 0, false
+	}
+	accountID, _ := store.GetResponseAccount(ctx, gid, key)
+	return accountID, true
+}
+
+func extractGrokCustomVoiceID(raw []byte) string {
+	if !gjson.ValidBytes(raw) {
+		return ""
+	}
+	for _, path := range []string{"voice_id", "id", "voice.voice_id", "voice.id", "data.voice_id", "data.id"} {
+		if v := strings.TrimSpace(gjson.GetBytes(raw, path).String()); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// FilterGrokCustomVoicesListResponse filters an upstream custom-voices listing
+// to only entries owned by the authenticated tenant. Fails closed to an empty
+// list if the upstream shape is not a recognized JSON list.
+func (s *OpenAIGatewayService) FilterGrokCustomVoicesListResponse(
+	ctx context.Context,
+	groupID *int64,
+	userID, apiKeyID int64,
+	raw []byte,
+) []byte {
+	empty := []byte(`{"voices":[]}`)
+	if !gjson.ValidBytes(raw) || userID <= 0 || apiKeyID <= 0 {
+		return empty
+	}
+	filterItems := func(items []json.RawMessage) []json.RawMessage {
+		out := make([]json.RawMessage, 0, len(items))
+		for _, item := range items {
+			voiceID := extractGrokCustomVoiceID(item)
+			if voiceID == "" {
+				continue
+			}
+			if _, owned := s.ValidateAndResolveGrokCustomVoiceAccount(ctx, groupID, voiceID, userID, apiKeyID); owned {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
+		for _, key := range []string{"voices", "data"} {
+			field, exists := obj[key]
+			if !exists {
+				continue
+			}
+			var items []json.RawMessage
+			if err := json.Unmarshal(field, &items); err != nil {
+				return empty
+			}
+			encodedItems, err := json.Marshal(filterItems(items))
+			if err != nil {
+				return empty
+			}
+			obj[key] = encodedItems
+			encodedObj, err := json.Marshal(obj)
+			if err != nil {
+				return empty
+			}
+			return encodedObj
+		}
+		return empty
+	}
+	var topItems []json.RawMessage
+	if err := json.Unmarshal(raw, &topItems); err == nil {
+		encoded, err := json.Marshal(filterItems(topItems))
+		if err != nil {
+			return empty
+		}
+		return encoded
+	}
+	return empty
+}
+
 // ForwardGrokVoice forwards the official xAI Voice HTTP APIs (/tts, /stt, and
 // the custom-voices CRUD/audio subresources).
 // The response is intentionally passed through because TTS returns audio bytes
@@ -106,6 +283,23 @@ func (s *OpenAIGatewayService) ForwardGrokVoice(ctx context.Context, c *gin.Cont
 	if err != nil {
 		return nil, err
 	}
+	if baseEndpoint == "custom-voices" && len(parts) == 1 {
+		owner, hasOwner := grokCustomVoiceOwnerFromContext(c)
+		switch method {
+		case http.MethodPost:
+			if hasOwner {
+				if voiceID := extractGrokCustomVoiceID(data); voiceID != "" {
+					_ = s.BindGrokCustomVoiceOwner(ctx, owner.groupID, voiceID, owner.userID, owner.apiKeyID, account.ID)
+				}
+			}
+		case http.MethodGet:
+			if hasOwner {
+				data = s.FilterGrokCustomVoicesListResponse(ctx, owner.groupID, owner.userID, owner.apiKeyID, data)
+			} else {
+				data = []byte(`{"voices":[]}`)
+			}
+		}
+	}
 	writeGrokMediaResponse(c, resp, data, s.responseHeaderFilter)
 	audioUsage := estimateGrokVoiceAudioUsage(baseEndpoint, body, contentType, data, time.Since(started))
 	upstreamID := firstNonEmpty(resp.Header.Get("x-request-id"), resp.Header.Get("xai-request-id"))
@@ -169,7 +363,11 @@ func (s *OpenAIGatewayService) OpenGrokRealtime(ctx context.Context, account *Ac
 	if err != nil {
 		return nil, err
 	}
-	u.Scheme = "wss"
+	if strings.EqualFold(u.Scheme, "http") && s.cfg != nil && s.cfg.Security.URLAllowlist.AllowInsecureHTTP {
+		u.Scheme = "ws"
+	} else {
+		u.Scheme = "wss"
+	}
 	q := u.Query()
 	q.Set("model", firstNonEmpty(model, "grok-voice-latest"))
 	u.RawQuery = q.Encode()
@@ -274,7 +472,11 @@ func (s *OpenAIGatewayService) ProbeGrokRealtime(ctx context.Context, account *A
 	if err != nil {
 		return err
 	}
-	u.Scheme = "wss"
+	if strings.EqualFold(u.Scheme, "http") && s.cfg != nil && s.cfg.Security.URLAllowlist.AllowInsecureHTTP {
+		u.Scheme = "ws"
+	} else {
+		u.Scheme = "wss"
+	}
 	q := u.Query()
 	q.Set("model", firstNonEmpty(model, "grok-voice-latest"))
 	u.RawQuery = q.Encode()

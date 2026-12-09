@@ -257,6 +257,63 @@ func (s *BillingCacheService) ReserveInflight(ctx context.Context, user *User, g
 	return s.reserveInflight(ctx, user, group, subscription, estimate, true, true)
 }
 
+// PromoteInflightForAsyncTask transfers an active request-scoped inflight hold
+// onto a durable task-keyed hold in Redis so asynchronous jobs (such as native
+// xAI / Seedance video generation) keep reserving their estimated cost across
+// HTTP requests until completion billing or failure releases the task key.
+func (s *BillingCacheService) PromoteInflightForAsyncTask(ctx context.Context, userID int64, res *InflightReservation, taskKey string, ttl time.Duration) {
+	if s == nil || userID <= 0 || res == nil || res.Amount() <= 0 {
+		return
+	}
+	taskKey = strings.TrimSpace(taskKey)
+	if taskKey == "" {
+		return
+	}
+	if _, ok := s.inflightReservationConfig(); !ok {
+		return
+	}
+	rc, ok := s.cache.(InflightBalanceReservationCache)
+	if !ok || rc == nil {
+		return
+	}
+	if ttl <= 0 {
+		ttl = 15 * time.Minute
+	}
+	reserveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inflightReservationReserveTimeout)
+	defer cancel()
+	// Use math.MaxFloat64/2 as balance ceiling here because the initial request
+	// already passed ReserveInflight; we are re-keying that already-approved hold
+	// before the HTTP handler releases its short-lived request UUID.
+	if _, _, err := rc.ReserveInflightBalance(reserveCtx, userID, "async_task:"+taskKey, res.Amount(), math.MaxFloat64/2, ttl); err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: promote async task inflight hold failed for user %d task %s: %v", userID, taskKey, err)
+	}
+}
+
+// ReleaseAsyncTaskInflight releases a task-keyed inflight balance hold created
+// by PromoteInflightForAsyncTask once completion billing lands or the task fails.
+func (s *BillingCacheService) ReleaseAsyncTaskInflight(ctx context.Context, userID int64, taskKey string) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	taskKey = strings.TrimSpace(taskKey)
+	if taskKey == "" {
+		return
+	}
+	rc, ok := s.cache.(InflightBalanceReservationCache)
+	if !ok || rc == nil {
+		return
+	}
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	relCtx, cancel := context.WithTimeout(baseCtx, inflightReservationReleaseTimeout)
+	defer cancel()
+	if err := rc.ReleaseInflightBalance(relCtx, userID, "async_task:"+taskKey); err != nil {
+		logger.LegacyPrintf("service.billing_cache", "Warning: release async task inflight hold failed for user %d task %s: %v", userID, taskKey, err)
+	}
+}
+
 // inflightSubscriptionScope / inflightAPIKeyScope 是订阅 / API Key 维度在途预留的 scope 名。
 func inflightSubscriptionScope(subscriptionID int64) string {
 	return "sub:" + strconv.FormatInt(subscriptionID, 10)

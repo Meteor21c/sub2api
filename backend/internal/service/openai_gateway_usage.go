@@ -45,6 +45,9 @@ type OpenAIRecordUsageInput struct {
 	// Responses handler from stream=true + compaction_trigger. It never stores
 	// the request payload and does not replace the transport request type.
 	NativeCompactionV2 bool
+	// WSTurn is the 1-based WebSocket turn number used to disambiguate fallback
+	// billing dedup IDs when an upstream omits response.id on multi-turn sockets.
+	WSTurn int
 	ChannelUsageFields
 }
 
@@ -330,6 +333,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
 		billingModel = input.OriginalModel
 	}
+	if isCodexModelCostUpgrade(account, billingModel, result.UpstreamModel) &&
+		s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey) == nil {
+		billingModel = strings.TrimSpace(result.UpstreamModel)
+	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
 		concreteBillingModel != "" && billingModel != concreteBillingModel &&
 		!compositeAliasHasExplicitChannelPrice(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), billingModel) {
@@ -464,6 +471,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result.OpenAIWSMode {
 		if upstreamRequestID := strings.TrimSpace(result.RequestID); upstreamRequestID != "" {
 			requestID = upstreamRequestID
+		} else if input.WSTurn > 0 {
+			requestID = fmt.Sprintf("%s:turn:%d", requestID, input.WSTurn)
 		}
 	}
 	// Async Grok video: always use the stable task id for dedup (status + content polls
@@ -675,6 +684,21 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 
 	return nil
+}
+
+// OpenAIUsageHasBillableTokens reports whether an OpenAIUsage snapshot carries
+// any non-zero token counts that must be billed even after a partial disconnect.
+func OpenAIUsageHasBillableTokens(u OpenAIUsage) bool {
+	return openAIUsageHasAnyTokens(u)
+}
+
+func openAIUsageHasAnyTokens(u OpenAIUsage) bool {
+	return u.InputTokens > 0 ||
+		u.OutputTokens > 0 ||
+		u.CacheReadInputTokens > 0 ||
+		u.CacheCreationInputTokens > 0 ||
+		u.ImageInputTokens > 0 ||
+		u.ImageOutputTokens > 0
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，

@@ -3111,6 +3111,45 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "previous_response_id must be a response.id (resp_*), not a message id")
 		return
 	}
+	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
+	var connOwnedResponseIDsMu sync.Mutex
+	connOwnedResponseIDs := make(map[string]struct{}, 4)
+	recordConnOwnedResponseID := func(responseID string) {
+		responseID = strings.TrimSpace(responseID)
+		if responseID == "" {
+			return
+		}
+		connOwnedResponseIDsMu.Lock()
+		connOwnedResponseIDs[responseID] = struct{}{}
+		connOwnedResponseIDsMu.Unlock()
+	}
+	validateWSPreviousResponseOwner := func(checkCtx context.Context, prevID string) bool {
+		prevID = strings.TrimSpace(prevID)
+		if prevID == "" {
+			return true
+		}
+		connOwnedResponseIDsMu.Lock()
+		_, ownedInConn := connOwnedResponseIDs[prevID]
+		connOwnedResponseIDsMu.Unlock()
+		if ownedInConn {
+			return true
+		}
+		groupID := int64(0)
+		if apiKey.GroupID != nil {
+			groupID = *apiKey.GroupID
+		}
+		owned, ownershipErr := h.gatewayService.ValidateOpenAIHTTPResponseOwner(
+			checkCtx,
+			groupID,
+			prevID,
+			subject.UserID,
+			apiKey.ID,
+		)
+		if ownershipErr != nil {
+			reqLog.Warn("openai.websocket_previous_response_owner_lookup_failed", zap.Error(ownershipErr))
+		}
+		return owned
+	}
 	firstMessageToolCoverage := service.AnalyzeToolCallOutputContextCoverageBytes(firstMessage)
 	previousResponseCanMove := !firstMessageToolCoverage.HasFunctionCallOutput || firstMessageToolCoverage.ContextCoversAllCallIDs
 	reqLog = reqLog.With(
@@ -3225,8 +3264,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 
-	// 余额模式在途预留（会话级）：按首帧估算一次，会话期间续期；每轮计费任务接管引用，
-	// 会话结束且所有轮次扣减落地后释放。
+	// 余额模式在途预留（首轮由握手阶段预留，后续每轮在 BeforeTurn 按当轮请求体重新检查资格并预留；
+	// 每轮计费任务接管各自引用，落账后释放）。
 	inflightCtx, inflightDone, inflightErr := reserveInflightBalanceCtx(ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(reqModel, firstMessage))
 	if inflightErr != nil {
 		reqLog.Info("openai.websocket_inflight_reservation_rejected", zap.Error(inflightErr))
@@ -3235,6 +3274,109 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 	defer inflightDone()
 	ctx = inflightCtx
+
+	type wsTurnInflightState struct {
+		ctx  context.Context
+		done func()
+	}
+	var turnInflightMu sync.Mutex
+	turnInflightEstimates := make(map[int]service.InflightEstimateRequest, 2)
+	turnInflights := make(map[int]wsTurnInflightState, 2)
+	setTurnInflightEstimate := func(turn int, est service.InflightEstimateRequest) {
+		turnInflightMu.Lock()
+		turnInflightEstimates[turn] = est
+		turnInflightMu.Unlock()
+	}
+	takeTurnInflightEstimate := func(turn int, fallbackModel string) service.InflightEstimateRequest {
+		turnInflightMu.Lock()
+		est, ok := turnInflightEstimates[turn]
+		delete(turnInflightEstimates, turn)
+		turnInflightMu.Unlock()
+		if !ok {
+			return service.InflightEstimateRequest{Model: fallbackModel, Kind: service.InflightEstimateToken}
+		}
+		return est
+	}
+	setTurnInflight := func(turn int, turnCtx context.Context, done func()) {
+		turnInflightMu.Lock()
+		if prev, exists := turnInflights[turn]; exists && prev.done != nil {
+			prev.done()
+		}
+		turnInflights[turn] = wsTurnInflightState{ctx: turnCtx, done: done}
+		turnInflightMu.Unlock()
+	}
+	takeTurnInflight := func(turn int) (context.Context, func()) {
+		turnInflightMu.Lock()
+		state, ok := turnInflights[turn]
+		delete(turnInflights, turn)
+		turnInflightMu.Unlock()
+		if !ok {
+			return ctx, inflightNoop
+		}
+		if state.done == nil {
+			state.done = inflightNoop
+		}
+		if state.ctx == nil {
+			state.ctx = ctx
+		}
+		return state.ctx, state.done
+	}
+	releaseAllTurnInflights := func() {
+		turnInflightMu.Lock()
+		pending := make([]func(), 0, len(turnInflights))
+		for turn, state := range turnInflights {
+			if state.done != nil {
+				pending = append(pending, state.done)
+			}
+			delete(turnInflights, turn)
+		}
+		turnInflightMu.Unlock()
+		for _, done := range pending {
+			done()
+		}
+	}
+	defer releaseAllTurnInflights()
+
+	// Check turn-level billing eligibility for follow-up turns across all run
+	// modes so long-lived WebSockets cannot keep spending after balance/quota
+	// exhaustion, key revocation, or rate-limit exceedance.
+	checkFollowupTurnBilling := func(turn int, turnBillingCtx context.Context, turnKey *service.APIKey) error {
+		if turnKey == nil {
+			turnKey = apiKey
+		}
+		if h.apiKeyService != nil && turnKey.Key != "" {
+			if latest, err := h.apiKeyService.GetByKey(turnBillingCtx, turnKey.Key); err == nil && latest != nil {
+				if !latest.IsActive() || latest.IsExpired() || latest.IsQuotaExhausted() || (latest.User != nil && !latest.User.IsActive()) {
+					reqLog.Info("openai.websocket_turn_api_key_ineligible", zap.Int("turn", turn))
+					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", service.ErrAPIKeyQuotaExhausted)
+				}
+			}
+		} else if turnKey.IsQuotaExhausted() {
+			reqLog.Info("openai.websocket_turn_api_key_quota_exhausted", zap.Int("turn", turn))
+			return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", service.ErrAPIKeyQuotaExhausted)
+		}
+		if h.billingCacheService != nil {
+			if err := h.billingCacheService.CheckBillingEligibility(turnBillingCtx, apiKey.User, turnKey, turnKey.Group, subscription, service.QuotaPlatform(turnBillingCtx, turnKey)); err != nil {
+				reqLog.Info("openai.websocket_turn_billing_eligibility_failed", zap.Int("turn", turn), zap.Error(err))
+				return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", err)
+			}
+		}
+		turnEst := takeTurnInflightEstimate(turn, reqModel)
+		turnInflightCtx, turnInflightDone, turnInflightErr := reserveInflightBalanceCtx(
+			turnBillingCtx,
+			h.billingCacheService,
+			h.gatewayService,
+			turnKey,
+			subscription,
+			turnEst,
+		)
+		if turnInflightErr != nil {
+			reqLog.Info("openai.websocket_turn_inflight_reservation_rejected", zap.Int("turn", turn), zap.Error(turnInflightErr))
+			return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "billing check failed", turnInflightErr)
+		}
+		setTurnInflight(turn, turnInflightCtx, turnInflightDone)
+		return nil
+	}
 
 	// A WebSocket may outlive a key's remaining spending window. Recheck
 	// after acquiring turn slots, including the first account-selection wait.
@@ -3340,6 +3482,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	ctx = wsPricingCtx
 	wsPoolDenials := newCompositePoolPlatformDenials()
 	wsSelectionCtx := ctx
+
+	if previousResponseID != "" && !validateWSPreviousResponseOwner(ctx, previousResponseID) {
+		reqLog.Warn("openai.websocket_previous_response_owner_mismatch")
+		writePreviousResponseNotFoundWSError(ctx, wsConn)
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "previous_response_not_found")
+		return
+	}
 
 	for {
 		if ctx.Err() != nil {
@@ -3613,6 +3762,17 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 				}
+				if turnPrevID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()); turnPrevID != "" {
+					if service.ClassifyOpenAIPreviousResponseIDKind(turnPrevID) == service.OpenAIPreviousResponseIDKindMessageID {
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "previous_response_id must be a response.id (resp_*), not a message id", nil)
+					}
+					if !validateWSPreviousResponseOwner(ctx, turnPrevID) {
+						reqLog.Warn("openai.websocket_turn_previous_response_owner_mismatch", zap.Int("turn", turn))
+						writePreviousResponseNotFoundWSError(ctx, wsConn)
+						return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "previous_response_not_found", nil)
+					}
+				}
+				setTurnInflightEstimate(turn, tokenInflightEstimate(model, payload))
 				if decision := h.checkSecurityAuditStage(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, model, payload, "subsequent_turn"); decision != nil && !decision.AllowNextStage {
 					writeSecurityAuditWSError(ctx, wsConn, decision)
 					return service.NewOpenAIWSClientCloseError(securityAuditWSCloseStatus(decision), securityAuditWSCloseReason(decision), nil)
@@ -3691,18 +3851,27 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				currentUserRelease = wrapReleaseOnDone(ctx, userReleaseFunc)
 				currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-				return checkSimpleModeTurnBilling(wsAttemptCtx)
+				if err := checkFollowupTurnBilling(turn, turnBillingCtx, turnBillingAPIKeys.forTurn(turn, apiKey)); err != nil {
+					releaseTurnSlots()
+					return err
+				}
+				return nil
 			},
 			AfterTurn: func(turn int, result *service.OpenAIForwardResult, turnErr error) {
 				turnStart := getTurnStart(turn)
 				cyberBlockBody := takeCyberTurnBody(turn)
+				turnInflightParentCtx, turnInflightDone := takeTurnInflight(turn)
 				// 每次 attempt 都清 cyber mark；failover 链结束前保留 recorded guard，
 				// 避免同一逻辑 turn 换号后重复落风控。CyberBlocked 必须在 submit 前
 				// 同步预捕获（task 闭包由 worker 池异步执行，届时 mark 已清除）。
 				defer func() {
+					turnInflightDone()
 					clearCyberPolicyAttemptState(c, !cyberBlockPendingAfterFailover)
 				}()
 				releaseTurnSlots()
+				if result != nil {
+					recordConnOwnedResponseID(result.RequestID)
+				}
 				turnRequestedModel := reqModel
 				turnUpstreamModel := ""
 				if result != nil && turn > 1 {
@@ -3732,7 +3901,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					turnErr,
 				)
 				if turnErr != nil {
-					if result == nil || result.ImageCount <= 0 {
+					if result == nil || (result.ImageCount <= 0 && !service.OpenAIUsageHasBillableTokens(result.Usage)) {
 						return
 					}
 					// cyber 命中时该 turn 的用量已由 recordCyberPolicyIfMarked(forwardErrored=true)
@@ -3740,9 +3909,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if service.GetOpsCyberPolicy(c) != nil {
 						return
 					}
-					reqLog.Warn("openai.websocket_partial_error_with_image_result",
+					reqLog.Warn("openai.websocket_partial_error_with_billable_result",
 						zap.Int64("account_id", account.ID),
 						zap.Int("image_count", result.ImageCount),
+						zap.Int("input_tokens", result.Usage.InputTokens),
+						zap.Int("output_tokens", result.Usage.OutputTokens),
 						zap.Error(turnErr),
 					)
 				}
@@ -3772,7 +3943,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnRecordPricingAt := turnPricing.currentOr(turnStart)
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
-				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
+				h.submitOpenAIUsageRecordTask(turnInflightParentCtx, result, func(taskCtx context.Context) {
 					if err := h.gatewayService.RecordUsage(taskCtx, &service.OpenAIRecordUsageInput{
 						Result:             result,
 						APIKey:             turnBillingAPIKey,
@@ -3790,6 +3961,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						ChannelUsageFields: turnUsageFields,
 						PricingAt:          turnRecordPricingAt,
 						CyberBlocked:       cyberBlocked,
+						WSTurn:             turn,
 					}); err != nil {
 						reqLog.Error("openai.websocket_record_usage_failed",
 							zap.Int64("account_id", account.ID),
@@ -3798,6 +3970,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						)
 					}
 				})
+				if turn == 1 && turnErr == nil {
+					// Turn 1's usage worker has acquired its own reference on the initial
+					// inflight reservation; drop the handler ref now so Turn 2's balance
+					// check does not stay double-reserved after Turn 1 finishes settling.
+					inflightDone()
+				}
 			},
 		}
 

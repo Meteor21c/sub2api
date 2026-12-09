@@ -1989,6 +1989,9 @@ type openAIResponsesWSUsageLogCase struct {
 	secondTurnCloseExpected bool
 	// midFrameCloseExpected：midPayload 被拒（连接被 1008 关闭），帧不到达上游。
 	midFrameCloseExpected bool
+	// boundPreviousResponseIDs seeds tenant-owned previous_response_id entries
+	// without binding an OpenAI sticky account (for cross-platform WS tests).
+	boundPreviousResponseIDs []string
 }
 
 type openAIResponsesWSUsageLogResult struct {
@@ -3188,6 +3191,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	if tc.group != nil {
 		apiKey.Group = tc.group
+	}
+	for _, prevID := range tc.boundPreviousResponseIDs {
+		require.NoError(t, gatewaySvc.BindOpenAIHTTPResponseOwner(context.Background(), groupID, prevID, apiKey.User.ID, apiKey.ID))
 	}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {

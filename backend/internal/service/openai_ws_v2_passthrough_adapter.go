@@ -782,6 +782,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		firstClientMessage = accountScopedFirst
 	}
 	usageMeta := newOpenAIWSPassthroughUsageMeta(initialRequestModel, firstClientMessage)
+	if unpricedErr := s.checkOpenAIRequestPricingPreflight(ctx, c, account, firstClientMessage, capturedSessionModel); unpricedErr != nil {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, unpricedErr.Error(), unpricedErr)
+	}
 	updatedFirst, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, capturedSessionModel, firstClientMessage)
 	if policyErr != nil {
 		return fmt.Errorf("apply openai fast policy on first ws frame: %w", policyErr)
@@ -1118,6 +1121,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if isResponseCreate && model != "" && model != strings.TrimSpace(gjson.GetBytes(payload, "model").String()) {
 				payload = s.ReplaceModelInBody(payload, model)
 			}
+			if isResponseCreate {
+				if unpricedErr := s.checkOpenAIRequestPricingPreflight(ctx, c, account, payload, model); unpricedErr != nil {
+					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, unpricedErr.Error(), unpricedErr)
+				}
+			}
 			out, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, model, payload)
 			// 多轮 passthrough usage：仅在成功（non-block / non-err）
 			// 的 response.create 帧上更新 usageMeta，使用
@@ -1266,6 +1274,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					turnResult.Usage.OutputTokens,
 					turnResult.Usage.CacheReadInputTokens,
 				)
+				if turnRespID := strings.TrimSpace(turnResult.RequestID); turnRespID != "" {
+					s.bindHTTPResponseAccount(ctx, c, account, turnRespID)
+				}
 				if hooks != nil && hooks.AfterTurn != nil {
 					hooks.AfterTurn(turnNo, turnResult, nil)
 				}
@@ -1487,7 +1498,22 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		if hooks.TurnStarted != nil {
 			hooks.TurnStarted(turnCount+1, time.Now().Add(-result.Duration))
 		}
-		hooks.AfterTurn(turnCount+1, nil, turnErr)
+		var partialResult *OpenAIForwardResult
+		unfinishedUsage := OpenAIUsage{
+			InputTokens:              relayResult.UnfinishedTurnUsage.InputTokens,
+			ImageInputTokens:         relayResult.UnfinishedTurnUsage.ImageInputTokens,
+			OutputTokens:             relayResult.UnfinishedTurnUsage.OutputTokens,
+			CacheCreationInputTokens: relayResult.UnfinishedTurnUsage.CacheCreationInputTokens,
+			CacheReadInputTokens:     relayResult.UnfinishedTurnUsage.CacheReadInputTokens,
+			ImageOutputTokens:        relayResult.UnfinishedTurnUsage.ImageOutputTokens,
+		}
+		if openAIUsageHasAnyTokens(unfinishedUsage) {
+			partialCopy := *result
+			partialCopy.Usage = unfinishedUsage
+			partialCopy.UpstreamTerminalEvent = "client_disconnected"
+			partialResult = &partialCopy
+		}
+		hooks.AfterTurn(turnCount+1, partialResult, turnErr)
 	}
 	return turnErr
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -595,6 +596,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		actualModel = canonicalOpenAIAccountSchedulingModel(account, originalModel)
 	}
 	SetOpsUpstreamModel(c, actualModel)
+	if unpricedErr := s.checkOpenAIRequestPricingPreflight(ctx, c, account, body, actualModel); unpricedErr != nil {
+		return nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, unpricedErr.Error(), unpricedErr)
+	}
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {

@@ -53,6 +53,9 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 		}
 		upstreamModel = mappedModel
 	}
+	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body, mappedModel); err != nil {
+		return nil, err
+	}
 	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, body)
 	if err != nil {
 		return nil, err

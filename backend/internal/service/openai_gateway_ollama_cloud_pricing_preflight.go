@@ -283,7 +283,7 @@ func collectRequestPricingPreflightCandidates(ctx context.Context, c *gin.Contex
 	return candidates
 }
 
-func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg *config.Config, resolver *ModelPricingResolver, account *Account, body []byte, fallbackModel string) error {
+func checkRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg *config.Config, resolver *ModelPricingResolver, account *Account, body []byte, fallbackModel string) *openAIOllamaCloudUnpricedModelError {
 	if account == nil || resolver == nil {
 		return nil
 	}
@@ -298,9 +298,7 @@ func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg
 			if !modelField.Exists() {
 				return nil
 			}
-			err := &openAIOllamaCloudUnpricedModelError{model: ""}
-			respondOpenAIOllamaCloudUnpricedModelError(c, err)
-			return err
+			return &openAIOllamaCloudUnpricedModelError{model: ""}
 		}
 		pricingCtx := pricingPreflightContextForAccount(ctx, account)
 		if !ollamaCloudModelUnpricedForBilling(pricingCtx, resolver, model) {
@@ -311,9 +309,7 @@ func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg
 			zap.String("platform", account.Platform),
 			zap.String("model", model),
 		)
-		err := &openAIOllamaCloudUnpricedModelError{model: model}
-		respondOpenAIOllamaCloudUnpricedModelError(c, err)
-		return err
+		return &openAIOllamaCloudUnpricedModelError{model: model}
 	}
 
 	// Simple mode does not bill user balance.
@@ -332,8 +328,9 @@ func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg
 	if len(candidates) == 0 {
 		return nil
 	}
+	requireExplicitClaudeRate := accountServesHostedModels(account)
 	for _, candidate := range candidates {
-		if !modelUnpricedForBilling(pricingCtx, resolver, candidate, false) {
+		if !modelUnpricedForBilling(pricingCtx, resolver, candidate, requireExplicitClaudeRate) {
 			return nil
 		}
 	}
@@ -350,9 +347,33 @@ func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg
 		zap.String("model", primaryModel),
 		zap.Strings("candidates", candidates),
 	)
-	err := &openAIOllamaCloudUnpricedModelError{model: primaryModel}
-	respondOpenAIOllamaCloudUnpricedModelError(c, err)
-	return err
+	return &openAIOllamaCloudUnpricedModelError{model: primaryModel}
+}
+
+func enforceRequestPricingPreflightCore(ctx context.Context, c *gin.Context, cfg *config.Config, resolver *ModelPricingResolver, account *Account, body []byte, fallbackModel string) error {
+	if err := checkRequestPricingPreflightCore(ctx, c, cfg, resolver, account, body, fallbackModel); err != nil {
+		respondOpenAIOllamaCloudUnpricedModelError(c, err)
+		return err
+	}
+	return nil
+}
+
+// checkOpenAIRequestPricingPreflight checks whether an OpenAI/Grok/CN outbound request
+// has valid billing pricing without writing an HTTP response (safe for upgraded WebSockets).
+func (s *OpenAIGatewayService) checkOpenAIRequestPricingPreflight(ctx context.Context, c *gin.Context, account *Account, body []byte, fallbackModel string) *openAIOllamaCloudUnpricedModelError {
+	if s == nil {
+		return nil
+	}
+	return checkRequestPricingPreflightCore(ctx, c, s.cfg, s.resolver, account, body, fallbackModel)
+}
+
+// enforceOpenAIRequestPricingPreflightWithFallback enforces pricing preflight on HTTP
+// gateways (including HTTP->WS v2 and Grok HTTP bridges) using an optional fallback model.
+func (s *OpenAIGatewayService) enforceOpenAIRequestPricingPreflightWithFallback(ctx context.Context, c *gin.Context, account *Account, body []byte, fallbackModel string) error {
+	if s == nil {
+		return nil
+	}
+	return enforceRequestPricingPreflightCore(ctx, c, s.cfg, s.resolver, account, body, fallbackModel)
 }
 
 // enforceOllamaCloudRequestPricingPreflight 在上游 I/O 之前对所有平台的出站请求做

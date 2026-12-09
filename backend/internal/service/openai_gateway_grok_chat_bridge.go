@@ -590,6 +590,9 @@ func (s *OpenAIGatewayService) forwardGrokChatCompletionsViaResponses(
 		return nil, policyErr
 	}
 	responsesBody = updatedBody
+	if err := s.enforceOpenAIRequestPricingPreflightWithFallback(ctx, c, account, responsesBody, upstreamModel); err != nil {
+		return nil, err
+	}
 
 	token, _, err := s.getRequestCredential(ctx, c, account)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -36,6 +37,11 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 	}
 	if !liveEnabledForAPIKey(apiKey) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", "Live is not enabled for this group")
+		return
+	}
+	// Fail closed in standard billing mode until /v1/live usage billing is implemented.
+	if h.cfg == nil || h.cfg.RunMode != config.RunModeSimple {
+		h.errorResponse(c, http.StatusNotImplemented, "not_implemented_error", "Live API is unavailable until billing is enabled for standard mode")
 		return
 	}
 	request, err := parseLiveCallRequest(c)
@@ -222,6 +228,11 @@ func (h *OpenAIGatewayHandler) LiveSideband(c *gin.Context) {
 	}
 	if !liveEnabledForAPIKey(apiKey) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", "Live is not enabled for this group")
+		return
+	}
+	// Fail closed in standard billing mode until /v1/live usage billing is implemented.
+	if h.cfg == nil || h.cfg.RunMode != config.RunModeSimple {
+		h.errorResponse(c, http.StatusNotImplemented, "not_implemented_error", "Live API is unavailable until billing is enabled for standard mode")
 		return
 	}
 	identity := service.LiveCallIdentity{

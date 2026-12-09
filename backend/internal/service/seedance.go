@@ -98,6 +98,9 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 		if err != nil {
 			return nil, err
 		}
+		if err := s.enforceOpenAIRequestPricingPreflightWithFallback(ctx, c, account, body, upstreamModel); err != nil {
+			return nil, err
+		}
 		method = http.MethodPost
 	case SeedanceEndpointDelete:
 		method = http.MethodDelete
@@ -146,8 +149,11 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 	if endpoint == SeedanceEndpointStatus {
 		result.ResponseID = taskID
 		result.UpstreamModel = gjson.GetBytes(responseBody, "model").String()
-		if gjson.GetBytes(responseBody, "status").String() == "succeeded" {
+		switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "status").String())) {
+		case "succeeded":
 			result.Usage.OutputTokens = max(0, int(gjson.GetBytes(responseBody, "usage.completion_tokens").Int()))
+		case "failed", "canceled", "cancelled", "expired":
+			result.VideoTaskFailed = true
 		}
 	}
 	writeGrokMediaResponse(c, resp, responseBody, s.responseHeaderFilter)

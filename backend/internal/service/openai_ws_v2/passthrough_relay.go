@@ -39,8 +39,11 @@ type RelayResult struct {
 	ResponseModelConflict bool
 	// ResponseServiceTier is the raw service_tier declared by the last terminal
 	// response event; "" when the upstream never declared one.
-	ResponseServiceTier     string
-	Usage                   Usage
+	ResponseServiceTier string
+	Usage               Usage
+	// UnfinishedTurnUsage holds observed or estimated usage for an in-flight turn
+	// that did not emit a terminal event (e.g. abrupt mid-stream client disconnect).
+	UnfinishedTurnUsage     Usage
 	RequestID               string
 	TerminalEventType       string
 	FirstTokenMs            *int
@@ -106,6 +109,8 @@ type RelayTraceEvent struct {
 type relayState struct {
 	usage                   Usage
 	turnUsage               Usage
+	turnInputBytes          atomic.Int64
+	turnOutputBytes         atomic.Int64
 	turnWroteDownstream     atomic.Bool
 	requestModelMu          sync.RWMutex
 	requestModel            string
@@ -192,6 +197,8 @@ func Relay(
 			firstTurnStartedAt = startAt
 		}
 		state.setPendingTurnStartedAt(firstTurnStartedAt)
+		state.turnInputBytes.Store(int64(len(firstClientMessage)))
+		state.turnOutputBytes.Store(0)
 	}
 	onTrace := options.OnTrace
 
@@ -221,6 +228,8 @@ func Relay(
 				turnStartedAt = nowFn()
 			}
 			state.setPendingTurnStartedAt(turnStartedAt)
+			state.turnInputBytes.Store(int64(len(payload)))
+			state.turnOutputBytes.Store(0)
 			// The policy-enforcing client connection has accepted this turn.
 			// Reset before the write so an immediate upstream response cannot race
 			// with the transport returning from WriteFrame.
@@ -384,6 +393,7 @@ func Relay(
 
 	emitTurnComplete(options.OnTurnComplete, state, finalizePendingBareError(state, nowFn()))
 	enrichResult(&result, state, nowFn().Sub(startAt))
+	result.UnfinishedTurnUsage = unfinishedRelayTurnUsage(state, combinedWroteDownstream)
 	result.ClientToUpstreamFrames = clientToUpstreamFrames.Load()
 	result.UpstreamToClientFrames = upstreamToClientFrames.Load()
 	result.DroppedDownstreamFrames = droppedDownstreamFrames.Load()
@@ -779,6 +789,9 @@ func observeUpstreamMessage(
 		}
 	}
 	parsedUsage := parseUsageAndAccumulate(state, message, eventType, onUsageParseFailure)
+	if deltaBytes := relayDeltaPayloadBytes(eventType, message); deltaBytes > 0 {
+		state.turnOutputBytes.Add(int64(deltaBytes))
+	}
 	observed := observedUpstreamEvent{
 		eventType:  eventType,
 		responseID: responseID,
@@ -854,6 +867,8 @@ func finalizeObservedRelayTerminal(state *relayState, observed observedUpstreamE
 		return observedUpstreamEvent{}
 	}
 	observed.usage = finalizeRelayTurnUsage(state)
+	state.turnInputBytes.Store(0)
+	state.turnOutputBytes.Store(0)
 	observed.terminal = true
 	responseID := strings.TrimSpace(observed.responseID)
 	if responseID != "" {
@@ -889,7 +904,7 @@ func emitTurnComplete(
 		return
 	}
 	responseID := strings.TrimSpace(observed.responseID)
-	if responseID == "" && strings.TrimSpace(observed.eventType) != "error" {
+	if responseID == "" && strings.TrimSpace(observed.eventType) != "error" && !hasNonZeroRelayUsage(observed.usage) {
 		return
 	}
 	requestModel := ""
@@ -1366,5 +1381,61 @@ func waitRelayExit(exitCh <-chan relayExitSignal, timeout time.Duration) (relayE
 		return sig, true
 	case <-time.After(timeout):
 		return relayExitSignal{}, false
+	}
+}
+
+func hasNonZeroRelayUsage(u Usage) bool {
+	return u.InputTokens > 0 ||
+		u.OutputTokens > 0 ||
+		u.CacheReadInputTokens > 0 ||
+		u.CacheCreationInputTokens > 0 ||
+		u.ImageInputTokens > 0 ||
+		u.ImageOutputTokens > 0
+}
+
+func relayDeltaPayloadBytes(eventType string, message []byte) int {
+	if !strings.HasSuffix(strings.TrimSpace(eventType), ".delta") || len(message) == 0 {
+		return 0
+	}
+	if delta := gjson.GetBytes(message, "delta"); delta.Exists() {
+		if delta.Type == gjson.String {
+			return len(delta.String())
+		}
+		if raw := strings.TrimSpace(delta.Raw); raw != "" {
+			return len(raw)
+		}
+	}
+	if text := gjson.GetBytes(message, "text"); text.Exists() && text.Type == gjson.String {
+		return len(text.String())
+	}
+	return 0
+}
+
+func unfinishedRelayTurnUsage(state *relayState, wroteDownstream bool) Usage {
+	if state == nil {
+		return Usage{}
+	}
+	usage := state.turnUsage
+	if hasNonZeroRelayUsage(usage) {
+		return usage
+	}
+	outBytes := state.turnOutputBytes.Load()
+	if !wroteDownstream || outBytes <= 0 {
+		return Usage{}
+	}
+	estimatedOut := int((outBytes + 3) / 4)
+	if estimatedOut < 1 {
+		estimatedOut = 1
+	}
+	estimatedIn := 0
+	if inBytes := state.turnInputBytes.Load(); inBytes > 0 {
+		estimatedIn = int((inBytes + 3) / 4)
+		if estimatedIn < 1 {
+			estimatedIn = 1
+		}
+	}
+	return Usage{
+		InputTokens:  estimatedIn,
+		OutputTokens: estimatedOut,
 	}
 }

@@ -415,6 +415,11 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		var fzyReservation *service.FZYVideoBillingJob
 		hajimiAccount := service.IsHajimiVideoAccount(account)
+		if (endpoint == service.GrokMediaEndpointVideosEdits || endpoint == service.GrokMediaEndpointVideosExtensions) &&
+			(hajimiAccount || service.IsFZYVideoBridgeAccount(account)) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "This endpoint is unavailable for the selected video group")
+			return
+		}
 		if endpoint == service.GrokMediaEndpointVideosGenerations && fixedVideoGroup != hajimiAccount {
 			h.errorResponse(c, http.StatusServiceUnavailable, "video_pricing_unavailable", "Video pricing is temporarily unavailable")
 			return
@@ -600,6 +605,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				service.WriteHajimiVideoCreateResponse(c, result)
 				return
 			}
+			// Keep an inflight balance hold pinned to the async video task ID after
+			// the create HTTP request returns so concurrent video submissions cannot
+			// spend past the user's balance before completion polling bills them.
+			if fzyReservation == nil && h.billingCacheService != nil {
+				if activeHold := service.InflightReservationFromContext(requestCtx); activeHold != nil {
+					h.billingCacheService.PromoteInflightForAsyncTask(requestCtx, subject.UserID, activeHold, "video:"+result.ResponseID, 15*time.Minute)
+				}
+			}
 			// Defer billing until status polling observes video.url. Persist create-time
 			// model/duration/resolution so status can still price if upstream omits them.
 			// Retry once: missing pending causes silent underpricing (status omits resolution).
@@ -633,6 +646,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		// Status poll OR content download can observe official done+video.url.
 		// Both paths share the same claim key so the customer is charged once.
 		if endpoint == service.SeedanceEndpointStatus {
+			if result != nil && result.VideoTaskFailed && h.billingCacheService != nil {
+				h.billingCacheService.ReleaseAsyncTaskInflight(requestCtx, subject.UserID, "video:"+strings.TrimSpace(requestID))
+			}
 			if billResult := prepareSeedanceCompletionBilling(requestCtx, h, apiKey, subject, requestID, result); billResult != nil {
 				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, requestID)
 			}
@@ -659,8 +675,13 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 						recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, &billResult, billResult.Model, body, taskID)
 					}
 				}
-			} else if billResult := prepareGrokVideoCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result); billResult != nil {
-				recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, taskID)
+			} else {
+				if result != nil && result.VideoTaskFailed && h.billingCacheService != nil {
+					h.billingCacheService.ReleaseAsyncTaskInflight(requestCtx, subject.UserID, "video:"+taskID)
+				}
+				if billResult := prepareGrokVideoCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result); billResult != nil {
+					recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, billResult, billResult.Model, body, taskID)
+				}
 			}
 		} else if shouldRecordGrokMediaUsage(endpoint, requestModel, result) {
 			recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, account, result, requestModel, body, requestID)
@@ -927,6 +948,8 @@ func recordGrokMediaUsage(
 				zap.Int64("account_id", account.ID),
 			).Error("grok_media.record_usage_failed", zap.Error(err))
 			reqLog.Debug("grok_media.record_usage_failed", zap.Error(err))
+		} else if videoTaskID != "" && h.billingCacheService != nil {
+			h.billingCacheService.ReleaseAsyncTaskInflight(ctx, subject.UserID, "video:"+videoTaskID)
 		}
 	})
 }

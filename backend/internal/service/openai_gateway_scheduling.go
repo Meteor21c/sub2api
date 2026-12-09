@@ -975,7 +975,31 @@ func resolveOpenAIForwardMappedModels(account *Account, requestedModel string, r
 	if strings.TrimSpace(upstreamModel) == "" {
 		upstreamModel = billingModel
 	}
+	if !requireCompact && isCodexModelCostUpgrade(account, billingModel, upstreamModel) {
+		billingModel = upstreamModel
+	}
 	return billingModel, upstreamModel
+}
+
+// isCodexModelCostUpgrade reports whether Codex OAuth model normalization
+// silently upgraded a cheaper mini/nano/legacy alias (e.g. gpt-5-nano / gpt-5-mini)
+// to a higher-cost upstream flagship model (e.g. gpt-5.4 / gpt-5.3-codex).
+func isCodexModelCostUpgrade(account *Account, billingModel, upstreamModel string) bool {
+	if account == nil || !account.UsesOpenAICodexProtocol() {
+		return false
+	}
+	b := strings.ToLower(strings.TrimSpace(billingModel))
+	u := strings.ToLower(strings.TrimSpace(upstreamModel))
+	if b == "" || u == "" || b == u {
+		return false
+	}
+	switch b {
+	case "gpt-5-nano", "gpt-5-mini", "gpt-5", "gpt-5.1",
+		"gpt-5.1-codex-mini", "codex-mini-latest", "gpt-5-codex":
+		return true
+	default:
+		return false
+	}
 }
 
 func resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel string) string {

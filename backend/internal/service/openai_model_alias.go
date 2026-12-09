@@ -74,12 +74,16 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		return "gpt-5.5-pro"
 	case strings.Contains(normalized, "gpt-5.5"):
 		return "gpt-5.5"
+	case strings.Contains(normalized, "gpt-5.4-pro"):
+		return "gpt-5.4-pro"
 	case strings.Contains(normalized, "gpt-5.4-mini"):
 		return "gpt-5.4-mini"
 	case strings.Contains(normalized, "gpt-5.4-nano"):
 		return "gpt-5.4-nano"
 	case strings.Contains(normalized, "gpt-5.4"):
 		return "gpt-5.4"
+	case strings.Contains(normalized, "gpt-5.2-pro"):
+		return "gpt-5.2-pro"
 	case strings.Contains(normalized, "gpt-5.2"):
 		return "gpt-5.2"
 	case strings.Contains(normalized, "gpt-5.3-codex-spark"):
@@ -90,6 +94,8 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		return "gpt-5.3-codex"
 	case strings.Contains(normalized, "codex"):
 		return "gpt-5.3-codex"
+	case strings.Contains(normalized, "gpt-5-pro"):
+		return "gpt-5-pro"
 	case strings.Contains(normalized, "gpt-5"):
 		return "gpt-5.4"
 	default:

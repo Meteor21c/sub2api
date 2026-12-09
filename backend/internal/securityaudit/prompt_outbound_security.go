@@ -2,6 +2,8 @@ package securityaudit
 
 import (
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const maxGuardResponseBytes int64 = 256 * 1024
@@ -74,10 +77,10 @@ func NewSecureHTTPClient(endpoint ActiveEndpoint) (*http.Client, error) {
 		ExpectContinueTimeout: time.Second,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	// Endpoint ownership and destination trust are administrator concerns.
-	// Use the standard dialer so configured private, loopback, reserved, and
-	// DNS-resolved addresses are all reachable from the service environment.
-	transport.DialContext = dialer.DialContext
+	// Allow administrator-configured private/loopback guard nodes while still
+	// unconditionally blocking cloud instance metadata endpoints (AWS/GCP/Azure/
+	// Alibaba Cloud) at dial time (including DNS rebinding) and sanitizing redirects.
+	transport.DialContext = urlvalidator.SafeDialContext(dialer, true)
 	timeout := time.Duration(endpoint.TimeoutMS) * time.Millisecond
 	if timeout <= 0 {
 		timeout = DefaultTimeoutMS * time.Millisecond
@@ -85,5 +88,24 @@ func NewSecureHTTPClient(endpoint ActiveEndpoint) (*http.Client, error) {
 	return &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			if req == nil || req.URL == nil {
+				return errors.New("redirect target is nil")
+			}
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("redirect scheme %q is not allowed", req.URL.Scheme)
+			}
+			if urlvalidator.IsCloudMetadataHost(req.URL.Hostname()) {
+				return fmt.Errorf("redirect to cloud metadata host %s is not allowed", req.URL.Hostname())
+			}
+			if len(via) > 0 && via[0] != nil && via[0].URL != nil && !strings.EqualFold(via[0].URL.Host, req.URL.Host) {
+				req.Header.Del("Authorization")
+			}
+			return nil
+		},
 	}, nil
 }
