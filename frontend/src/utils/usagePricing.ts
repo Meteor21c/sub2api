@@ -1,9 +1,12 @@
+import { priceCurrencySymbol, type PriceCurrency } from './pricing'
+
 export const TOKENS_PER_MILLION = 1_000_000
 
 interface TokenPriceFormatOptions {
   fractionDigits?: number
   withCurrencySymbol?: boolean
   emptyValue?: string
+  currency?: PriceCurrency
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -45,5 +48,5 @@ export function formatTokenPricePerMillion(
 
   const fractionDigits = options.fractionDigits ?? 4
   const formatted = pricePerMillion.toFixed(fractionDigits)
-  return options.withCurrencySymbol == false ? formatted : `$${formatted}`
+  return options.withCurrencySymbol == false ? formatted : `${priceCurrencySymbol(options.currency ?? 'USD')}${formatted}`
 }

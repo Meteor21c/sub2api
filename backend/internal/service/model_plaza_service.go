@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
-// PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
-// LiteLLM → 内置兜底价卡 → 模型策略。字段为 nil 表示该项缺失（0 视为未配置）。
+// PlazaOfficialPricing 模型广场展示用的官方参考价（每 token）。Currency 为空时为 USD。
+// 国内官方价以 CNY 单独引用，其余参考计费目录。字段为 nil 表示该项缺失。
 type PlazaOfficialPricing struct {
+	Currency           string
 	InputPrice         *float64
 	OutputPrice        *float64
 	CacheWritePrice    *float64 // 5m 缓存写入（= LiteLLM cache_creation）
@@ -26,17 +29,30 @@ type PlazaModel struct {
 	Platform        string
 	Pricing         *ChannelModelPricing
 	OfficialPricing *PlazaOfficialPricing
+	PricingSource   string
+	FixedVideoPrice *PlazaFixedVideoPrice
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
 	TimePricing *TimePricingSchedule
 }
 
+// PlazaFixedVideoPrice is a final, per-task customer price independent of the group multiplier.
+type PlazaFixedVideoPrice struct {
+	Amount   string `json:"amount"`
+	Currency string `json:"currency"`
+}
+
+const plazaVideoWorkbenchPricing = "video_workbench"
+
+type plazaModelAccountRepository interface {
+	ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]Account, error)
+}
+
 // PlazaGroup 模型广场中以分组为顶层的条目。
 //
-// 与 AvailableGroupRef 相比多了 Description 与 Models；Models 来自该分组关联渠道的
-// 支持模型（普通分组按分组平台隔离，Composite 分组展开关联渠道已配置的
-// 具体平台），与「可用渠道」页口径一致。
+// Models 来自分组账号和渠道明确配置的模型。普通分组按平台隔离，Composite 分组
+// 展开各已配置的具体平台。
 type PlazaGroup struct {
 	ID                 int64
 	Name               string
@@ -64,11 +80,12 @@ type PlazaGroup struct {
 
 // ModelPlazaService 聚合模型广场数据。
 //
-// 模型枚举来自渠道配置；token 模型的展示单价与阶梯由 BillingService 的阶梯表
+// 模型枚举来自生效的账号与渠道配置；token 模型的展示单价与阶梯由 BillingService 的阶梯表
 // 查询给出（与扣费走同一条解析链与计费函数），图片/按次模型沿用渠道/分组档位价。
 type ModelPlazaService struct {
 	channelRepo    ChannelRepository
 	groupRepo      GroupRepository
+	accountRepo    plazaModelAccountRepository
 	pricingService *PricingService
 	billingService *BillingService
 	resolver       *ModelPricingResolver
@@ -78,6 +95,7 @@ type ModelPlazaService struct {
 func NewModelPlazaService(
 	channelRepo ChannelRepository,
 	groupRepo GroupRepository,
+	accountRepo AccountRepository,
 	pricingService *PricingService,
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
@@ -85,6 +103,7 @@ func NewModelPlazaService(
 	return &ModelPlazaService{
 		channelRepo:    channelRepo,
 		groupRepo:      groupRepo,
+		accountRepo:    accountRepo,
 		pricingService: pricingService,
 		billingService: billingService,
 		resolver:       resolver,
@@ -93,8 +112,7 @@ func NewModelPlazaService(
 
 // ListGroups 返回模型广场数据：每个活跃分组附带其可用模型与定价。
 //
-// 模型枚举口径与 ListAvailable 一致（Active 渠道、SupportedModels ∪ 全局定价回落、
-// 平台隔离），仅把顶层从渠道换成分组：
+// 模型来自账号显式声明与渠道配置，均受分组白名单、平台与账号持久化调度状态约束。
 //   - 渠道按 lower(name) 排序后遍历，保证同名模型去重结果确定；
 //   - 同分组同名模型「先见者胜」，仅当已存条目无定价而新条目有定价时升级替换；
 //   - token 模型的单价与阶梯按实收口径合成（见 ResolveContextPricingSchedule），
@@ -112,6 +130,10 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	groups, err := s.groupRepo.ListActive(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list active groups: %w", err)
+	}
+	accountsByGroup, err := s.listPlazaAccountsByGroup(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list configured model accounts: %w", err)
 	}
 
 	sort.SliceStable(channels, func(i, j int) bool {
@@ -152,6 +174,22 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	}
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
+	addModel := func(pg *PlazaGroup, m PlazaModel) {
+		idx := modelIdx[pg.ID]
+		if idx == nil {
+			idx = make(map[modelKey]int)
+			modelIdx[pg.ID] = idx
+		}
+		key := modelKey{platform: m.Platform, name: m.Name}
+		if at, seen := idx[key]; seen {
+			if pg.Models[at].Pricing == nil && m.Pricing != nil {
+				pg.Models[at].Pricing = m.Pricing
+			}
+			return
+		}
+		idx[key] = len(pg.Models)
+		pg.Models = append(pg.Models, m)
+	}
 	for i := range channels {
 		ch := &channels[i]
 		if ch.Status != StatusActive {
@@ -166,34 +204,39 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			if !ok {
 				continue
 			}
-			idx := modelIdx[gid]
-			if idx == nil {
-				idx = make(map[modelKey]int, len(supported))
-				modelIdx[gid] = idx
-			}
+			g := groupEnt[gid]
 			for j := range supported {
 				m := supported[j]
-				if pg.Platform == PlatformComposite {
-					if !isConcreteRequestPlatform(m.Platform) {
-						continue
-					}
-				} else if m.Platform != pg.Platform {
+				if !plazaModelAllowed(g, m.Platform, m.Name) {
 					continue
 				}
-				key := modelKey{platform: m.Platform, name: m.Name}
-				if at, seen := idx[key]; seen {
-					// 先见者胜；仅当已存条目无定价而新条目有定价时升级。
-					if pg.Models[at].Pricing == nil && m.Pricing != nil {
-						pg.Models[at].Pricing = m.Pricing
-					}
+				if accountsByGroup != nil && !s.plazaAccountsSupportModel(ctx, g, m.Platform, m.Name, accountsByGroup[gid]) {
 					continue
 				}
-				idx[key] = len(pg.Models)
-				pg.Models = append(pg.Models, PlazaModel{
+				addModel(pg, PlazaModel{
 					Name:     m.Name,
 					Platform: m.Platform,
 					Pricing:  m.Pricing,
 				})
+			}
+		}
+	}
+	for _, gid := range order {
+		g := groupEnt[gid]
+		for _, account := range accountsByGroup[gid] {
+			explicitMapping, _ := account.Credentials["model_mapping"].(map[string]any)
+			for name := range explicitMapping {
+				platform := account.Platform
+				if mixedListingAccountAllowed(g.Platform, account) && mixedListingModelAllowed(g.Platform, name) {
+					platform = g.Platform
+				}
+				if !plazaModelAllowed(g, platform, name) {
+					continue
+				}
+				if !s.plazaAccountSupportsModel(ctx, g, account, platform, name) {
+					continue
+				}
+				addModel(byGroup[gid], PlazaModel{Name: name, Platform: platform})
 			}
 		}
 	}
@@ -213,8 +256,12 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		})
 		g := groupEnt[gid]
 		for j := range pg.Models {
-			s.fillDisplayPricing(ctx, &pg.Models[j], g)
-			pg.Models[j].OfficialPricing = s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
+			m := &pg.Models[j]
+			if s.applyPlazaVideoPricing(ctx, m, g, accountsByGroup[gid]) {
+				continue
+			}
+			s.fillDisplayPricing(ctx, m, g)
+			m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo)
 		}
 		out = append(out, *pg)
 	}
@@ -228,21 +275,153 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	return out, nil
 }
 
+func (s *ModelPlazaService) listPlazaAccountsByGroup(ctx context.Context) (map[int64][]*Account, error) {
+	if s.accountRepo == nil {
+		return nil, nil
+	}
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, nil, domain.ConcretePlatformIDs(), true)
+	if err != nil {
+		return nil, err
+	}
+	byGroup := make(map[int64][]*Account)
+	for i := range accounts {
+		account := &accounts[i]
+		for _, groupID := range account.GroupIDs {
+			byGroup[groupID] = append(byGroup[groupID], account)
+		}
+	}
+	return byGroup, nil
+}
+
+func plazaModelAllowed(g *Group, platform, model string) bool {
+	if strings.TrimSpace(model) == "" || strings.Contains(model, "*") || !g.ModelAllowlist.Allows(model) {
+		return false
+	}
+	if g.Platform == PlatformComposite {
+		return isConcreteRequestPlatform(platform)
+	}
+	return platform == g.Platform
+}
+
+func (s *ModelPlazaService) plazaAccountsSupportModel(ctx context.Context, g *Group, platform, model string, accounts []*Account) bool {
+	for _, account := range accounts {
+		if s.plazaAccountSupportsModel(ctx, g, account, platform, model) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *ModelPlazaService) plazaAccountSupportsModel(ctx context.Context, g *Group, account *Account, platform, model string) bool {
+	if account.Platform != platform && !(mixedListingAccountAllowed(platform, account) && mixedListingModelAllowed(platform, model)) {
+		return false
+	}
+	if (g.RequireOAuthOnly && account.Type == AccountTypeAPIKey) || (g.RequirePrivacySet && !account.IsPrivacySet()) {
+		return false
+	}
+	channelCtx := WithResolvedTargetPlatform(ctx, platform)
+	routeModel := model
+	if s.resolver != nil && s.resolver.channelService != nil {
+		channel := s.resolver.channelService
+		mapping := channel.ResolveChannelMapping(channelCtx, g.ID, model)
+		routeModel = mapping.MappedModel
+		pricedModel := billingModelForRestriction(mapping.BillingModelSource, model, routeModel)
+		if mapping.BillingModelSource == BillingModelSourceUpstream {
+			pricedModel = resolveAccountUpstreamModel(account, routeModel)
+		}
+		if pricedModel != "" && channel.IsModelRestricted(channelCtx, g.ID, pricedModel) {
+			return false
+		}
+	}
+	if !account.IsModelSupported(routeModel) {
+		return false
+	}
+	if plazaIsImageModel(routeModel) || isGrokVideoBillingModel(routeModel) || IsFZYPricedVideoAccount(account, routeModel) || IsHajimiVideoAccount(account) {
+		if !GroupAllowsImageGeneration(g) {
+			return false
+		}
+		if account.Platform == PlatformGrok {
+			eligible, _ := account.GrokMediaGenerationEligibility()
+			return eligible
+		}
+	}
+	return true
+}
+
+func plazaIsImageModel(model string) bool {
+	return isOpenAIImageGenerationModel(model) || isGeminiImageOutputModel(model)
+}
+
+func (s *ModelPlazaService) applyPlazaVideoPricing(ctx context.Context, m *PlazaModel, g *Group, accounts []*Account) bool {
+	if m.Platform != PlatformGrok || g.IsSubscriptionType() {
+		return false
+	}
+	var fixed *PlazaFixedVideoPrice
+	var useVideoPricing, variesByAccount bool
+	for _, account := range accounts {
+		if !s.plazaAccountSupportsModel(ctx, g, account, m.Platform, m.Name) {
+			continue
+		}
+		if IsFZYPricedVideoAccount(account, m.Name) {
+			useVideoPricing, variesByAccount = true, true
+			continue
+		}
+		if !IsHajimiVideoAccount(account) {
+			variesByAccount = true
+			continue
+		}
+		useVideoPricing = true
+		price, err := hajimiVideoPrice(account, m.Name)
+		if err != nil || (fixed != nil && (fixed.Amount != price.SalePerTask || fixed.Currency != price.Currency)) {
+			variesByAccount = true
+			continue
+		}
+		fixed = &PlazaFixedVideoPrice{Amount: price.SalePerTask, Currency: price.Currency}
+	}
+	if useVideoPricing {
+		m.Pricing = nil
+		m.PricingSource = plazaVideoWorkbenchPricing
+		if !variesByAccount {
+			m.FixedVideoPrice = fixed
+		}
+	}
+	return useVideoPricing
+}
+
 // fillDisplayPricing 把模型的展示定价换成实收口径：
 // token 模型取计费阶梯表（单价与档位均由真实计费函数得出），
 // 图片/按次模型（或阶梯表不可用时）沿用渠道定价与分组图片档位价。
 func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaModel, g *Group) {
-	if groupPricing := matchGroupModelPricing(g, m.Name); groupPricing != nil {
+	pricingCtx := WithResolvedTargetPlatform(ctx, m.Platform)
+	billingModel := m.Name
+	if s.resolver != nil && s.resolver.channelService != nil {
+		mapping := s.resolver.channelService.ResolveChannelMapping(pricingCtx, g.ID, m.Name)
+		if mapping.BillingModelSource == BillingModelSourceChannelMapped && mapping.Mapped {
+			billingModel = mapping.MappedModel
+		}
+	}
+	if groupPricing := matchGroupModelPricing(g, billingModel); groupPricing != nil {
 		m.Pricing = groupPricing
 		// 分组模型级固定价就是实收价，不能再被分组图片兜底档位覆盖。
 		// 否则模型广场会显示 image_price_1k/2k/4k，而实际按 model_pricing 扣费。
 		if groupPricing.BillingMode == BillingModeImage || groupPricing.BillingMode == BillingModePerRequest {
+			if groupPricing.BillingMode == BillingModePerRequest && plazaIsImageModel(billingModel) {
+				imagePricing := groupPricing.Clone()
+				imagePricing.BillingMode = BillingModeImage
+				m.Pricing = &imagePricing
+			}
+			return
+		}
+	}
+	if plazaIsImageModel(billingModel) {
+		if price, useImagePrice := s.plazaImagePricing(pricingCtx, g, billingModel, m.Pricing); useImagePrice {
+			m.Pricing = s.plazaDedicatedImagePricing(price, g, billingModel)
 			return
 		}
 	}
 	if s.billingService != nil && s.resolver != nil {
 		sched, err := s.billingService.ResolveContextPricingSchedule(ctx, s.resolver, ContextPricingScheduleInput{
-			Model:    m.Name,
+			Model:    billingModel,
 			Group:    g,
 			Platform: m.Platform,
 		})
@@ -256,6 +435,48 @@ func (s *ModelPlazaService) fillDisplayPricing(ctx context.Context, m *PlazaMode
 		}
 	}
 	m.Pricing = plazaImageDisplayPricing(m.Pricing, g)
+}
+
+func (s *ModelPlazaService) plazaImagePricing(ctx context.Context, g *Group, model string, listed *ChannelModelPricing) (*ChannelModelPricing, bool) {
+	if s.resolver == nil {
+		return listed, true
+	}
+	resolved := s.resolver.Resolve(ctx, PricingInput{Model: model, Group: g, GroupID: &g.ID})
+	if resolved.Source != PricingSourceGroup && resolved.Source != PricingSourceChannel {
+		return nil, true
+	}
+	return resolved.channelPricing, g.ImageCountBilling || resolved.Mode != BillingModeToken
+}
+
+func (s *ModelPlazaService) plazaDedicatedImagePricing(price *ChannelModelPricing, g *Group, model string) *ChannelModelPricing {
+	if price == nil || (price.BillingMode != BillingModeImage && price.BillingMode != BillingModePerRequest) {
+		price = &ChannelModelPricing{BillingMode: BillingModeImage}
+	} else if price.BillingMode == BillingModePerRequest {
+		clone := price.Clone()
+		clone.BillingMode = BillingModeImage
+		price = &clone
+	}
+	if s.billingService == nil {
+		return plazaImageDisplayPricing(price, g)
+	}
+	clone := price.Clone()
+	// The real image billing path uses a tier-specific default when neither
+	// the group nor the channel has a price. A flat channel price is still a
+	// valid fallback for configured tiers.
+	for i, tier := range openAIImageSizeTierOrder {
+		var tierPrice *float64
+		for j := range price.Intervals {
+			if strings.EqualFold(price.Intervals[j].TierLabel, tier) && price.Intervals[j].PerRequestPrice != nil {
+				tierPrice = price.Intervals[j].PerRequestPrice
+				break
+			}
+		}
+		if tierPrice == nil && price.PerRequestPrice == nil {
+			value := s.billingService.getDefaultImagePrice(model, tier)
+			clone.Intervals = append(clone.Intervals, PricingInterval{TierLabel: tier, PerRequestPrice: &value, SortOrder: i})
+		}
+	}
+	return plazaImageDisplayPricing(&clone, g)
 }
 
 // plazaPricingFromSchedule 把阶梯表压成展示用的 ChannelModelPricing：
@@ -351,6 +572,9 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 // 带 memo 避免同名模型重复解析。官方阶梯按无分组、无渠道的口径查阶梯表。
 // billingService 为 nil（测试场景）或查不到时返回 nil。
 func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName string, memo map[string]*PlazaOfficialPricing) *PlazaOfficialPricing {
+	if price, found := plazaDomesticOfficialPrice(modelName); found {
+		return price
+	}
 	if s.billingService == nil {
 		return nil
 	}

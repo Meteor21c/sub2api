@@ -16,7 +16,101 @@ func newPlazaService(channels []Channel, groups []Group, pricing *PricingService
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return channels, nil },
 	}
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil)
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, nil, pricing, nil, nil)
+}
+
+type plazaAccountCatalogStub []Account
+
+func (accounts plazaAccountCatalogStub) ListModelAvailabilityCandidates(_ context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
+	return accounts, nil
+}
+
+func TestListPlazaGroups_AccountCatalogWithoutChannelAndWithAllowlist(t *testing.T) {
+	groups := []Group{
+		{ID: 10, Platform: PlatformOpenAI, RateMultiplier: 1, AllowImageGeneration: true, ImagePrice1K: testPtrFloat64(.07), ImagePrice2K: testPtrFloat64(.10), ImagePrice4K: testPtrFloat64(.13)},
+		{ID: 20, Platform: PlatformAnthropic, RateMultiplier: 1, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"claude-sonnet-*"}}},
+		{ID: 30, Platform: PlatformGemini, RateMultiplier: 1},
+	}
+	channels := []Channel{plazaPricedChannel(1, "existing", []int64{20}, PlatformAnthropic, "claude-sonnet-4", "claude-sonnet-4-6", "claude-opus-4")}
+	svc := newPlazaService(channels, groups, nil)
+	svc.accountRepo = plazaAccountCatalogStub{
+		{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, GroupIDs: []int64{10, 20}, Credentials: map[string]any{"model_mapping": map[string]any{"gpt-image-2": "gpt-image-2", "gpt-image-*": "gpt-image-*"}}},
+		{Platform: PlatformAnthropic, Type: AccountTypeAPIKey, GroupIDs: []int64{20}, Credentials: map[string]any{"model_mapping": map[string]any{"claude-sonnet-4": "claude-sonnet-4", "claude-opus-4": "claude-opus-4"}}},
+	}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	byID := map[int64][]PlazaModel{out[0].ID: out[0].Models, out[1].ID: out[1].Models}
+	require.Len(t, byID[10], 1)
+	require.Equal(t, "gpt-image-2", byID[10][0].Name)
+	require.Equal(t, BillingModeImage, byID[10][0].Pricing.BillingMode)
+	require.Equal(t, []PricingInterval{
+		{TierLabel: "1K", PerRequestPrice: testPtrFloat64(.07)},
+		{TierLabel: "2K", PerRequestPrice: testPtrFloat64(.10), SortOrder: 1},
+		{TierLabel: "4K", PerRequestPrice: testPtrFloat64(.13), SortOrder: 2},
+	}, byID[10][0].Pricing.Intervals)
+	require.Len(t, byID[20], 1)
+	require.Equal(t, "claude-sonnet-4", byID[20][0].Name)
+	require.InDelta(t, 3e-6, *byID[20][0].Pricing.InputPrice, 1e-12)
+}
+
+func TestListPlazaGroups_ProviderVideoUsesAuthoritativeTariffType(t *testing.T) {
+	svc := newPlazaService(nil, []Group{
+		{ID: 10, Platform: PlatformGrok, RateMultiplier: 1, AllowImageGeneration: true},
+		{ID: 20, Platform: PlatformGrok, RateMultiplier: 1, AllowImageGeneration: true},
+		{ID: 30, Platform: PlatformGrok, RateMultiplier: 1, AllowImageGeneration: true},
+	}, nil)
+	newFixedVideoAccount := func(groups []int64, sale string) Account {
+		return Account{Platform: PlatformGrok, Type: AccountTypeAPIKey, GroupIDs: groups,
+			Credentials: map[string]any{"base_url": hajimiVideoBase, "model_mapping": map[string]any{"seedance-2.0": "seedance-2.0"}},
+			Extra: map[string]any{"hajimi_video_prices": map[string]any{"seedance-2.0": map[string]any{
+				"upstream_per_task": "2.1", "sale_per_task": sale,
+			}}},
+		}
+	}
+	svc.accountRepo = plazaAccountCatalogStub{
+		{Platform: PlatformGrok, Type: AccountTypeAPIKey, GroupIDs: []int64{10}, Credentials: map[string]any{
+			"base_url": "https://relay.example/provider/fzyinghe/v1", "model_mapping": map[string]any{"doubao-seedance-2.0": "doubao-seedance-2.0"},
+		}},
+		newFixedVideoAccount([]int64{20, 30}, "3.15"),
+		newFixedVideoAccount([]int64{30}, "3.20"),
+	}
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 3)
+	byID := make(map[int64]PlazaModel)
+	for _, g := range out {
+		require.Len(t, g.Models, 1)
+		byID[g.ID] = g.Models[0]
+		require.Equal(t, plazaVideoWorkbenchPricing, g.Models[0].PricingSource)
+		require.Nil(t, g.Models[0].Pricing)
+	}
+	require.Nil(t, byID[10].FixedVideoPrice)
+	require.Equal(t, &PlazaFixedVideoPrice{Amount: "3.15", Currency: "CNY"}, byID[20].FixedVideoPrice)
+	require.Nil(t, byID[30].FixedVideoPrice)
+}
+
+func TestListPlazaGroups_DedicatedImageRespectsExplicitTokenPricing(t *testing.T) {
+	const model = "gpt-image-2"
+	channels := []Channel{plazaPricedChannel(1, "token", []int64{10, 20}, PlatformOpenAI, model)}
+	groups := []Group{
+		{ID: 10, Platform: PlatformOpenAI, ImagePrice1K: testPtrFloat64(.07)},
+		{ID: 20, Platform: PlatformOpenAI, ImagePrice1K: testPtrFloat64(.07), ImageCountBilling: true},
+	}
+	svc := newPlazaServiceWithBilling(channels, groups, map[int64]string{10: PlatformOpenAI, 20: PlatformOpenAI}, nil)
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	byID := make(map[int64]*ChannelModelPricing)
+	for _, group := range out {
+		byID[group.ID] = group.Models[0].Pricing
+	}
+	require.Equal(t, BillingModeToken, byID[10].BillingMode)
+	require.InDelta(t, 3e-6, *byID[10].InputPrice, 1e-12)
+	require.Equal(t, BillingModeImage, byID[20].BillingMode)
+	require.Equal(t, "1K", byID[20].Intervals[0].TierLabel)
+	require.InDelta(t, .07, *byID[20].Intervals[0].PerRequestPrice, 1e-12)
 }
 
 func plazaPricedChannel(id int64, name string, groupIDs []int64, platform string, models ...string) Channel {
@@ -403,7 +497,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, sentinel },
 	}
-	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil)
+	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil, nil)
 	out, err := svc.ListGroups(context.Background())
 	require.Nil(t, out)
 	require.ErrorIs(t, err, sentinel)
@@ -411,7 +505,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	svc2 := NewModelPlazaService(
 		&mockChannelRepository{listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, nil }},
 		&stubGroupRepoForAvailable{listActiveErr: sentinel},
-		nil, nil, nil,
+		nil, nil, nil, nil,
 	)
 	out2, err2 := svc2.ListGroups(context.Background())
 	require.Nil(t, out2)
@@ -428,7 +522,7 @@ func newPlazaServiceWithBilling(channels []Channel, groups []Group, groupPlatfor
 	}
 	cs := NewChannelService(repo, nil, nil, nil, nil)
 	bs := NewBillingService(&config.Config{}, catalog)
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs))
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, nil, catalog, bs, NewModelPricingResolver(cs, bs))
 }
 
 func plazaModelsByName(models []PlazaModel) map[string]PlazaModel {

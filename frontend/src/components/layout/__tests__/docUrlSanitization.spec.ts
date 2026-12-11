@@ -10,12 +10,9 @@ const homeViewSource = readFileSync(resolve(dir, '../../../views/HomeView.vue'),
 const keyUsageViewSource = readFileSync(resolve(dir, '../../../views/KeyUsageView.vue'), 'utf8')
 
 describe('doc_url sanitization', () => {
-  it('AppHeader imports sanitizeUrl', () => {
-    expect(headerSource).toContain("import { sanitizeUrl } from '@/utils/url'")
-  })
-
-  it('AppHeader applies sanitizeUrl to docUrl', () => {
-    expect(headerSource).toContain('sanitizeUrl(appStore.docUrl)')
+  it('keeps the documentation and model plaza links out of the account header', () => {
+    expect(headerSource).not.toContain('nav.docs')
+    expect(headerSource).not.toContain('/model-plaza')
   })
 
   it('HomeView imports sanitizeUrl', () => {

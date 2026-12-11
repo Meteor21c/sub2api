@@ -66,6 +66,31 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('displays RMB for the domestic sale price and the verified domestic reference separately', () => {
+    const model = tokenModel({ name: 'minimax-m4', platform: 'minimax' })
+    model.official_pricing = { ...model.official_pricing!, currency: 'CNY', input_price: 5e-6 }
+    const wrapper = mountTable([model], 0.25)
+    const cells = wrapper.get('tbody tr').findAll('td')
+
+    expect(cells[1].text()).toBe('¥0.75')
+    expect(cells[4].text()).toBe('¥5.00')
+  })
+
+  it('shows the final RMB video price without applying the group multiplier again', () => {
+    const model = tokenModel({
+      name: 'seedance-2.0',
+      platform: 'grok',
+      pricing: null,
+      official_pricing: null,
+      pricing_source: 'video_workbench',
+      fixed_video_price: { amount: '2.10', currency: 'CNY' }
+    })
+    const wrapper = mountTable([model], 0.25)
+    expect(wrapper.text()).toContain('¥2.10')
+    expect(wrapper.text()).not.toContain('0.25x')
+    expect(wrapper.get('a').attributes('href')).toBe('/studio/pricing')
+  })
+
   it('copies the exact model ID from the clicked pricing row', async () => {
     const model = tokenModel({
       name: 'provider/Model-v2',
@@ -736,7 +761,7 @@ describe('PlazaModelPricingTable 分时计价', () => {
     // 标准行:输入 3 × 0.8
     const baseCells = trs[0].findAll('td')
     expect(baseCells[0].text()).toBe('deepseek-chat')
-    expect(baseCells[1].text()).toContain('$2.40')
+    expect(baseCells[1].text()).toContain('¥2.40')
     expect(baseCells[7].text()).toContain('0.8x')
 
     // 夜间时段行:输入 3 × 0.8 × 0.5,倍率 0.4x,标注时段不含时区
@@ -746,15 +771,15 @@ describe('PlazaModelPricingTable 分时计价', () => {
     expect(nightCells[0].text()).not.toContain('Asia/Shanghai')
     // 时区只放在 tooltip 里(i18n mock 不做插值,这里只断言挂了说明)
     expect(nightCells[0].find('[title="modelPlaza.table.timePricingRowHint"]').exists()).toBe(true)
-    expect(nightCells[1].text()).toContain('$1.20')
-    expect(nightCells[2].text()).toContain('$6.00')
-    expect(nightCells[3].text()).toContain('$1.50')
+    expect(nightCells[1].text()).toContain('¥1.20')
+    expect(nightCells[2].text()).toContain('¥6.00')
+    expect(nightCells[3].text()).toContain('¥1.50')
     expect(nightCells[7].text()).toContain('0.4x')
 
     // 晚高峰行:3 × 0.8 × 1.2 = 2.88,倍率 0.96x
     const peakCells = trs[2].findAll('td')
     expect(peakCells[0].text()).toContain('18:00–22:00')
-    expect(peakCells[1].text()).toContain('$2.88')
+    expect(peakCells[1].text()).toContain('¥2.88')
     expect(peakCells[7].text()).toContain('0.96x')
 
     // 官方列不受时段影响
@@ -790,7 +815,7 @@ describe('PlazaModelPricingTable 分时计价', () => {
     const title = nightCells[0].find('[title*="modelPlaza.table.timePricingRowHint"]').attributes('title')
     expect(title).toContain('modelPlaza.table.timePricingRowHintPeak')
     // 行内数字仍是 基础倍率 × 时段倍率(0.8 × 0.5),高峰只进披露不进价格
-    expect(nightCells[1].text()).toContain('$1.20')
+    expect(nightCells[1].text()).toContain('¥1.20')
     expect(nightCells[7].text()).toContain('0.4x')
   })
 

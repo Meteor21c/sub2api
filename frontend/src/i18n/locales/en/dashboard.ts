@@ -672,6 +672,7 @@ export default {
       groupLabel: 'Group',
       rateLabel: 'Rate',
       modelLabel: 'Model',
+      modelCount: '{count} models',
       searchPlaceholder: 'Search models',
       all: 'All'
     },
@@ -712,6 +713,8 @@ export default {
       rate: 'Rate',
       unitPerMillion: '$ / 1M tokens',
       perUnitRequest: '/ request',
+      videoPricingLink: 'Video pricing',
+      officialOffPeak: 'Official off-peak reference',
       perUnitImage: '/ image',
       perRequest: 'Per request',
       perImage: 'Per image'

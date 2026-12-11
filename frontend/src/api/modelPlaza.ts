@@ -4,11 +4,13 @@
  * 带 token 请求时后端会额外返回专属分组与用户专属倍率。
  */
 
+import type { PriceCurrency } from '@/utils/pricing'
 import { apiClient } from './client'
 import type { UserPricingInterval, UserSupportedModelPricing } from './channels'
 
-/** 官方参考价（USD per token，与计费目录同源；字段缺失 = 目录未覆盖）。 */
+/** 官方参考价，单价按 token，缺省币种为 USD。 */
 export interface PlazaOfficialPricing {
+  currency?: PriceCurrency
   input_price: number | null
   output_price: number | null
   /** 5m 缓存写入（= LiteLLM cache_creation）。 */
@@ -50,6 +52,8 @@ export interface PlazaModel {
   /** 实收口径的展示定价：档位可提供绝对单价或相对基础价倍率；均为标准时段价。 */
   pricing: UserSupportedModelPricing | null
   official_pricing: PlazaOfficialPricing | null
+  pricing_source?: 'video_workbench'
+  fixed_video_price?: { amount: string; currency: PriceCurrency }
   /** 仅多档模型返回。 */
   long_context_basis?: PlazaLongContextBasis
   /** 仅配置了分时倍率的模型返回。 */

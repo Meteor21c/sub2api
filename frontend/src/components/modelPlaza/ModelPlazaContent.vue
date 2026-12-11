@@ -112,7 +112,8 @@ const groupOptions = computed(() =>
     id: g.id,
     name: g.name,
     platform: g.platform,
-    rate: effectiveRate(g)
+    rate: effectiveRate(g),
+    modelCount: g.models.length
   }))
 )
 

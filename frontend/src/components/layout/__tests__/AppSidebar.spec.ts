@@ -99,6 +99,16 @@ describe('AppSidebar MCP entry', () => {
   })
 })
 
+describe('AppSidebar model plaza entry', () => {
+  it('uses the account layout and feature flag for regular users and administrators', () => {
+    expect(componentSource).toContain("to: { path: '/model-plaza', query: { embedded: '1' } }")
+    expect(componentSource).toContain('const flagModelPlaza = makeSidebarFlag(FeatureFlags.modelPlaza)')
+    expect(componentSource).toContain('featureFlag: flagModelPlaza')
+    expect(componentSource).toContain('modelPlazaNavItem.value,')
+    expect(componentSource).toContain('if (flagModelPlaza()) filtered.push(modelPlazaNavItem.value)')
+  })
+})
+
 describe('AppSidebar retired media entry', () => {
   it('filters the old video menu from both navigation areas and keeps the Studio entry', () => {
     expect(componentSource).toMatch(/visibility === 'user'[^\n]+!isLegacyVideoGenerationMenu\(item\)/)

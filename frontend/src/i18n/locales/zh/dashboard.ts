@@ -677,6 +677,7 @@ export default {
       groupLabel: '分组',
       rateLabel: '倍率',
       modelLabel: '模型',
+      modelCount: '{count} 个模型',
       searchPlaceholder: '搜索模型名称',
       all: '全部'
     },
@@ -716,6 +717,8 @@ export default {
       rate: '折扣倍率',
       unitPerMillion: '$ / 1M token',
       perUnitRequest: '/ 次',
+      videoPricingLink: '视频计价详情',
+      officialOffPeak: '官方低谷参考价',
       perUnitImage: '/ 张',
       perRequest: '按次计费',
       perImage: '按图片计费'
