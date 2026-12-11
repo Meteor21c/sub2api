@@ -250,7 +250,7 @@
             </template>
             <template v-else>{{ official(m, m.official_pricing?.input_price) }}</template>
             <div v-if="m.official_pricing?.currency === 'CNY' && isDeepSeekModel(m)" class="font-sans text-[10px]">
-              {{ t('modelPlaza.table.officialOffPeak') }}
+              {{ t('modelPlaza.table.officialPeakReference') }}
             </div>
           </td>
           <td class="px-3 py-2.5 align-middle font-mono text-xs text-gray-500 dark:text-dark-400">

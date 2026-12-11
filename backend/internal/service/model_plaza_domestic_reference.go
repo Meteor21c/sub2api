@@ -24,12 +24,12 @@ func plazaDomesticOfficialPrice(model string) (*PlazaOfficialPricing, bool) {
 		return p
 	}
 	switch name {
-	// DeepSeek publishes off-peak base prices and the peak window separately.
+	// Use the mainland official peak tariff as Meteor’s fixed reference.
 	// https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
 	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017":
-		return rates(1, 4, 0.02), true
+		return rates(2, 8, 0.04), true
 	case "deepseek-v4-pro", "deepseek-v4-pro-0813":
-		return rates(4.5, 13.5, 0.15), true
+		return rates(9, 27, 0.30), true
 	// https://docs.bigmodel.cn/cn/guide/start/pricing
 	case "glm-5.2", "glm-5.3":
 		return rates(8, 28, 2), true

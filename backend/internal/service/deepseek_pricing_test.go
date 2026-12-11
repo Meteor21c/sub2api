@@ -187,6 +187,45 @@ func TestCalculateCostUnified_DeepseekGroupPricingNotScaledByPeak(t *testing.T) 
 	}
 }
 
+func TestCalculateCostUnified_DeepseekFixedMainlandGroupTariff(t *testing.T) {
+	billing := newTestBillingService()
+	resolver := NewModelPricingResolver(nil, billing)
+	for _, tc := range []struct {
+		model                                                  string
+		inputPerMillion, outputPerMillion, cacheReadPerMillion float64
+	}{
+		{model: "deepseek-v4.1-flash", inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04},
+		{model: "deepseek-v4-pro-0813", inputPerMillion: 9, outputPerMillion: 27, cacheReadPerMillion: 0.30},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			input, output, cacheRead := tc.inputPerMillion/1e6, tc.outputPerMillion/1e6, tc.cacheReadPerMillion/1e6
+			group := &Group{
+				ID: 18, Platform: PlatformDeepseek, RateMultiplier: 0.25,
+				ModelPricing: []ChannelModelPricing{{
+					Models: []string{tc.model}, BillingMode: BillingModeToken,
+					InputPrice: &input, OutputPrice: &output, CacheReadPrice: &cacheRead,
+				}},
+			}
+			for _, pricingAt := range []time.Time{
+				time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC),
+				time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC),
+				time.Date(2026, 12, 12, 2, 0, 0, 0, time.UTC),
+			} {
+				cost, err := billing.CalculateCostUnified(CostInput{
+					Ctx: context.Background(), Model: tc.model, Group: group,
+					Tokens:         UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+					RateMultiplier: group.RateMultiplier, Resolver: resolver, PricingAt: pricingAt,
+				})
+				require.NoError(t, err)
+				require.InDelta(t, tc.inputPerMillion, cost.InputCost, 1e-9)
+				require.InDelta(t, tc.outputPerMillion, cost.OutputCost, 1e-9)
+				require.InDelta(t, tc.cacheReadPerMillion, cost.CacheReadCost, 1e-9)
+				require.InDelta(t, (tc.inputPerMillion+tc.outputPerMillion+tc.cacheReadPerMillion)*group.RateMultiplier, cost.ActualCost, 1e-9)
+			}
+		})
+	}
+}
+
 func TestCalculateCostUnified_NonDeepseekDefaultCardNotScaledByPeak(t *testing.T) {
 	bs := newTestBillingService()
 	resolver := NewModelPricingResolver(nil, bs)

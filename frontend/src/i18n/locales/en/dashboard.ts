@@ -714,7 +714,7 @@ export default {
       unitPerMillion: '/ 1M tokens',
       perUnitRequest: '/ request',
       videoPricingLink: 'Video pricing',
-      officialOffPeak: 'Official off-peak reference',
+      officialPeakReference: 'Official peak reference',
       perUnitImage: '/ image',
       perRequest: 'Per request',
       perImage: 'Per image'

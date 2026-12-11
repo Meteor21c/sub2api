@@ -718,7 +718,7 @@ export default {
       unitPerMillion: '/ 1M token',
       perUnitRequest: '/ 次',
       videoPricingLink: '视频计价详情',
-      officialOffPeak: '官方低谷参考价',
+      officialPeakReference: '官网高峰参考价',
       perUnitImage: '/ 张',
       perRequest: '按次计费',
       perImage: '按图片计费'
