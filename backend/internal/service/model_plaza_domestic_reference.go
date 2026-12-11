@@ -26,7 +26,7 @@ func plazaDomesticOfficialPrice(model string) (*PlazaOfficialPricing, bool) {
 	switch name {
 	// Use the mainland official peak tariff as Meteor’s fixed reference.
 	// https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
-	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017":
+	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017":
 		return rates(2, 8, 0.04), true
 	case "deepseek-v4-pro", "deepseek-v4-pro-0813":
 		return rates(9, 27, 0.30), true
@@ -49,7 +49,7 @@ func plazaDomesticOfficialPrice(model string) (*PlazaOfficialPricing, bool) {
 	case "step-5-preview":
 		return rates(7, 20, 0.7), true
 	// Existing relay aliases without an official mainland tariff of their own.
-	case "deepseek-v4-flash-0731", "deepseek-v4.1-flash256k", "kimi-k3-1":
+	case "deepseek-v4.1-flash256k", "kimi-k3-1":
 		return nil, true
 	}
 	return nil, false

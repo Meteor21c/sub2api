@@ -195,6 +195,7 @@ func TestCalculateCostUnified_DeepseekFixedMainlandGroupTariff(t *testing.T) {
 		inputPerMillion, outputPerMillion, cacheReadPerMillion float64
 	}{
 		{model: "deepseek-v4.1-flash", inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04},
+		{model: "deepseek-v4-flash-0731", inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04},
 		{model: "deepseek-v4-pro-0813", inputPerMillion: 9, outputPerMillion: 27, cacheReadPerMillion: 0.30},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
