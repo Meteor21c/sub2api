@@ -55,6 +55,42 @@ func TestListPlazaGroups_AccountCatalogWithoutChannelAndWithAllowlist(t *testing
 	require.InDelta(t, 3e-6, *byID[20][0].Pricing.InputPrice, 1e-12)
 }
 
+func TestListPlazaGroups_UsesExplicitGroupAndProviderCatalogs(t *testing.T) {
+	const imageModel = "grok-imagine-image"
+	groups := []Group{
+		{ID: 10, Platform: PlatformOpenAI,
+			ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"gpt-5", "gpt-5.*"}},
+			ModelPricing: []ChannelModelPricing{
+				{Platform: PlatformOpenAI, Models: []string{"gpt-5.4", "gpt-5.*", "blocked"}},
+				{Platform: PlatformAnthropic, Models: []string{"gpt-5.5"}},
+			},
+		},
+		{ID: 20, Platform: PlatformOllamaCloud},
+		{ID: 30, Platform: PlatformGrok, AllowImageGeneration: true},
+		{ID: 40, Platform: PlatformGrok, AllowImageGeneration: true},
+		{ID: 50, Platform: PlatformOpenAI, ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{"gpt-5"}}},
+		{ID: 60, Platform: PlatformOpenAI, ModelAllowlist: GroupModelAllowlist{Models: []string{"gpt-5"}}},
+	}
+	imageMapping := map[string]any{"model_mapping": map[string]any{imageModel: imageModel}}
+	svc := newPlazaService(nil, groups, nil)
+	svc.accountRepo = plazaAccountCatalogStub{
+		{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, GroupIDs: []int64{10, 60}},
+		{Platform: PlatformOllamaCloud, Type: AccountTypeAPIKey, GroupIDs: []int64{20}, Extra: map[string]any{OllamaCloudAllowedModelsExtraKey: []any{"gpt-oss:20b"}}},
+		{Platform: PlatformGrok, Type: AccountTypeOAuth, GroupIDs: []int64{30}, Credentials: imageMapping},
+		{Platform: PlatformGrok, Type: AccountTypeOAuth, GroupIDs: []int64{40}, Credentials: imageMapping, Extra: map[string]any{"grok_media_eligible": false}},
+	}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	modelsByGroup := make(map[int64][]string)
+	for _, group := range out {
+		for _, model := range group.Models {
+			modelsByGroup[group.ID] = append(modelsByGroup[group.ID], model.Name)
+		}
+	}
+	require.Equal(t, map[int64][]string{10: {"gpt-5", "gpt-5.4"}, 20: {"gpt-oss:20b"}, 30: {imageModel}}, modelsByGroup)
+}
+
 func TestListPlazaGroups_ProviderVideoUsesAuthoritativeTariffType(t *testing.T) {
 	svc := newPlazaService(nil, []Group{
 		{ID: 10, Platform: PlatformGrok, RateMultiplier: 1, AllowImageGeneration: true},

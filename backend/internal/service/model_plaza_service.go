@@ -224,19 +224,40 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	for _, gid := range order {
 		g := groupEnt[gid]
 		for _, account := range accountsByGroup[gid] {
-			explicitMapping, _ := account.Credentials["model_mapping"].(map[string]any)
-			for name := range explicitMapping {
+			addAccountModel := func(name string) {
 				platform := account.Platform
 				if mixedListingAccountAllowed(g.Platform, account) && mixedListingModelAllowed(g.Platform, name) {
 					platform = g.Platform
 				}
 				if !plazaModelAllowed(g, platform, name) {
-					continue
+					return
 				}
 				if !s.plazaAccountSupportsModel(ctx, g, account, platform, name) {
-					continue
+					return
 				}
 				addModel(byGroup[gid], PlazaModel{Name: name, Platform: platform})
+			}
+			explicitMapping, _ := account.Credentials["model_mapping"].(map[string]any)
+			for name := range explicitMapping {
+				addAccountModel(name)
+			}
+			if account.IsOllamaCloud() && len(account.GetModelMapping()) == 0 {
+				for _, name := range ollamaCloudOutboundModelNames(account) {
+					addAccountModel(name)
+				}
+			}
+			if g.ModelAllowlistEnabled() {
+				for _, name := range g.ModelAllowlist.Models {
+					addAccountModel(name)
+				}
+			}
+			for _, pricing := range g.ModelPricing {
+				if pricing.Platform != "" && pricing.Platform != account.Platform {
+					continue
+				}
+				for _, name := range pricing.Models {
+					addAccountModel(name)
+				}
 			}
 		}
 	}
@@ -341,8 +362,7 @@ func (s *ModelPlazaService) plazaAccountSupportsModel(ctx context.Context, g *Gr
 			return false
 		}
 		if account.Platform == PlatformGrok {
-			eligible, _ := account.GrokMediaGenerationEligibility()
-			return eligible
+			return account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityGrokMediaGeneration)
 		}
 	}
 	return true
