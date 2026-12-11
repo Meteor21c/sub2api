@@ -711,7 +711,7 @@ export default {
       paidPrice: 'Your Price (Discounted)',
       officialPrice: 'Official Price',
       rate: 'Rate',
-      unitPerMillion: '$ / 1M tokens',
+      unitPerMillion: '/ 1M tokens',
       perUnitRequest: '/ request',
       videoPricingLink: 'Video pricing',
       officialOffPeak: 'Official off-peak reference',
