@@ -428,6 +428,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			normalized = next
 		}
+		if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(normalized, upstreamModel, hooks); policyErr != nil {
+			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+		} else {
+			normalized = next
+		}
 		SetOpsUpstreamModel(c, upstreamModel)
 		if unpricedErr := s.checkOpenAIRequestPricingPreflight(ctx, c, account, normalized, upstreamModel); unpricedErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, unpricedErr.Error(), unpricedErr)
