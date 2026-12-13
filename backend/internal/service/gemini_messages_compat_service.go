@@ -1028,7 +1028,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	clientDisconnect := false
 	streamFinished := false
 	var streamErr error
-	if useUpstreamStream && !(req.Stream && renderWithAntigravity) {
+	if useUpstreamStream && (!req.Stream || !renderWithAntigravity) {
 		if err := s.prepareGeminiTextStream(ctx, c, resp, account, geminiReq, originalModel, mappedModel, requestID); err != nil {
 			return nil, err
 		}

@@ -123,7 +123,8 @@ func (s *OpenAIGatewayService) ValidateAndResolveGrokCustomVoiceAccount(
 	if err != nil || !found {
 		return 0, false
 	}
-	if !(ownerUserID == userID || (ownerUserID <= 0 && ownerAPIKeyID == apiKeyID)) {
+	ownsVoice := ownerUserID == userID || (ownerUserID <= 0 && ownerAPIKeyID == apiKeyID)
+	if !ownsVoice {
 		return 0, false
 	}
 	accountID, _ := store.GetResponseAccount(ctx, gid, key)

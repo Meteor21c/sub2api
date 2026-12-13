@@ -657,6 +657,7 @@ func fzyReferenceContainsVideo(value gjson.Result, kind string) bool {
 	}
 	return false
 }
+
 const (
 	fzyMarketplaceCacheFreshTTL   = 3 * time.Minute
 	fzyMarketplaceCacheStaleTTL   = 15 * time.Minute

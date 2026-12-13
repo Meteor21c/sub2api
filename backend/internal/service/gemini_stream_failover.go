@@ -106,7 +106,7 @@ func (s *GeminiMessagesCompatService) prepareGeminiTextStream(ctx context.Contex
 				Status: http.StatusBadGateway, Reason: geminiSignalEmptyStreamReason, Message: "Upstream Gemini stream ended before output",
 			})
 		}
-		prelude.Write(line)
+		_, _ = prelude.Write(line) // bytes.Buffer.Write always returns a nil error.
 	}
 }
 
@@ -141,7 +141,7 @@ func writeGeminiCompatStreamError(c *gin.Context, flusher http.Flusher, signal g
 	}
 	writeSSE(c.Writer, event, payload)
 	flusher.Flush()
-	return fmt.Errorf("Gemini upstream stream failed (%d)", signal.Status)
+	return fmt.Errorf("upstream Gemini stream failed (%d)", signal.Status)
 }
 
 func recordGeminiTextStreamFailover(c *gin.Context, account *Account, requestID string, signal geminiResponseSignal) error {

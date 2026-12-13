@@ -111,7 +111,7 @@ func buildTransport(opts Options) (*http.Transport, error) {
 		maxIdleConnsPerHost = defaultMaxIdleConnsPerHost
 	}
 
-	allowPrivateDial := !(opts.ValidateResolvedIP && !opts.AllowPrivateHosts)
+	allowPrivateDial := !opts.ValidateResolvedIP || opts.AllowPrivateHosts
 	transport := &http.Transport{
 		DialContext: urlvalidator.SafeDialContext(&net.Dialer{
 			Timeout: defaultDialTimeout,

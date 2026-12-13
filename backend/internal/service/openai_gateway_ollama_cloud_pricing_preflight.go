@@ -171,17 +171,6 @@ func ollamaCloudBillingGroupFromContext(ctx context.Context) *Group {
 	return nil
 }
 
-// ollamaCloudModelUnpricedForBilling 报告模型在计费的解析链上是否无价可循。
-// s.resolver 为 nil 时恒返回 false（放行）：生产 wire 必然注入 resolver，直接构造
-// struct 的单测与内部调用不应被门禁拦截（与 resolveOpenAIChannelPricing 的 nil 守卫
-// 同一取舍）。
-func (s *OpenAIGatewayService) ollamaCloudModelUnpricedForBilling(ctx context.Context, model string) bool {
-	if s == nil {
-		return false
-	}
-	return ollamaCloudModelUnpricedForBilling(ctx, s.resolver, model)
-}
-
 // modelUnpricedForBilling reports whether a model lacks pricing on the unified
 // billing resolution chain (Group -> Channel -> LiteLLM -> Fallback).
 // Non-token billing modes (per_request / image / video) are priced via per-request

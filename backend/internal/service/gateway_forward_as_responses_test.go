@@ -522,9 +522,13 @@ func TestParseAnthropicSSEField(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotValue, gotOK := parseAnthropicSSEField(tt.line, tt.field)
-			require.Equal(t, tt.wantOK, gotOK, "parseAnthropicSSEField() ok")
-			require.Equal(t, tt.wantValue, gotValue, "parseAnthropicSSEField() value")
+			var eventName string
+			gotValue, gotOK := anthropicSSEData(tt.line, &eventName)
+			if tt.field == "event" {
+				gotValue, gotOK = eventName, eventName != ""
+			}
+			require.Equal(t, tt.wantOK, gotOK)
+			require.Equal(t, tt.wantValue, gotValue)
 		})
 	}
 }

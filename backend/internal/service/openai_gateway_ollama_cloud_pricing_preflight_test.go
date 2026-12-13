@@ -150,29 +150,25 @@ func TestOllamaCloudModelUnpricedForBilling_MatchesBillingChain(t *testing.T) {
 			PerRequestPrice: f64p(0.5),
 		},
 	})
-	svc := &OpenAIGatewayService{
-		billingService: bs,
-		channelService: channelSvc,
-		resolver:       NewModelPricingResolver(channelSvc, bs),
-	}
+	resolver := NewModelPricingResolver(channelSvc, bs)
 	// resolver 缺失（直接构造 service 的场景）恒放行。
-	require.False(t, (&OpenAIGatewayService{}).ollamaCloudModelUnpricedForBilling(context.Background(), "totally-unpriced-model"))
+	require.False(t, ollamaCloudModelUnpricedForBilling(context.Background(), nil, "totally-unpriced-model"))
 
 	withGroup := context.WithValue(context.Background(), ctxkey.Group, pricingPreflightGroup(groupID))
 
 	// 基础价命中（fallbackPrices ollama 价卡，含 :tag 两级 fallback）。
-	require.False(t, svc.ollamaCloudModelUnpricedForBilling(context.Background(), "gpt-oss:120b-cloud"))
+	require.False(t, ollamaCloudModelUnpricedForBilling(context.Background(), resolver, "gpt-oss:120b-cloud"))
 	// 全链未命中。
-	require.True(t, svc.ollamaCloudModelUnpricedForBilling(context.Background(), "totally-unpriced-model"))
+	require.True(t, ollamaCloudModelUnpricedForBilling(context.Background(), resolver, "totally-unpriced-model"))
 	// 只有渠道价（token 模式）：带认证分组 → 有价；不带分组 → 计费同样看不到渠道价。
-	require.False(t, svc.ollamaCloudModelUnpricedForBilling(withGroup, "channel-only-model"))
-	require.True(t, svc.ollamaCloudModelUnpricedForBilling(context.Background(), "channel-only-model"))
+	require.False(t, ollamaCloudModelUnpricedForBilling(withGroup, resolver, "channel-only-model"))
+	require.True(t, ollamaCloudModelUnpricedForBilling(context.Background(), resolver, "channel-only-model"))
 	// 渠道按次模式：calculatePerRequestCost 从不因缺价报错 → 永不判无价。
-	require.False(t, svc.ollamaCloudModelUnpricedForBilling(withGroup, "per-request-only-model"))
+	require.False(t, ollamaCloudModelUnpricedForBilling(withGroup, resolver, "per-request-only-model"))
 	// 分组价卡命中。
 	groupWithPricing := pricingPreflightGroup(groupID, tokenPricingForModels([]string{"group-priced-model"}, 2.0))
 	groupCtx := context.WithValue(context.Background(), ctxkey.Group, groupWithPricing)
-	require.False(t, svc.ollamaCloudModelUnpricedForBilling(groupCtx, "group-priced-model"))
+	require.False(t, ollamaCloudModelUnpricedForBilling(groupCtx, resolver, "group-priced-model"))
 }
 
 // TestOllamaCloudPricingPreflight_RawCCPathRejectsUnpriced raw CC 出站挂点
