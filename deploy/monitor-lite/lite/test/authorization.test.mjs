@@ -51,7 +51,9 @@ test("HTTP monitor never returns financial data without service bearer; owner br
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("vary"), "Authorization");
   const snapshot = await response.json();
-  assert.equal(snapshot.accounts.length, 9);
+  assert.equal(snapshot.accounts.length, 8);
+  assert.ok(snapshot.accounts.some((account) => account.id === "u-gateway"));
+  assert.ok(!snapshot.accounts.some((account) => account.id === "opr-tokents"));
   assert.ok(snapshot.accounts.every((account) => account.status === "waiting"));
   const repeat = await fetch(origin + "/api/snapshot", { headers: { Authorization: `Bearer ${credential}` } });
   assert.equal((await repeat.json()).generatedAt, snapshot.generatedAt, "authenticated refreshes reuse the short cache");

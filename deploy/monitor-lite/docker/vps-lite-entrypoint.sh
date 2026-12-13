@@ -23,7 +23,6 @@ load_secret UPSTREAM_TOKEN_API_KEY upstream_token_api_key
 load_secret UPSTREAM_OTOK_API_KEY upstream_otok_api_key
 load_secret UPSTREAM_MAX_API_KEY upstream_max_api_key
 load_secret UPSTREAM_VIAPI_API_KEY upstream_viapi_api_key
-load_secret UPSTREAM_OPR_TOKENTS_API_KEY upstream_opr_tokents_api_key
 load_secret SMTP_PASS smtp_pass
 load_secret ALERT_CRON_TOKEN alert_cron_token
 if [ -f /run/secrets/monitor_snapshot_token ]; then

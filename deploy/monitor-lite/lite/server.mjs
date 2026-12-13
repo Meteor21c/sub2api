@@ -24,7 +24,6 @@ const UPSTREAMS = [
   { id: "otok-api", name: "OtokAPI", baseUrl: "https://otokapi.com", adapter: "wallet", tokenEnv: "UPSTREAM_OTOK_API_KEY" },
   { id: "max-api", name: "max_api", baseUrl: "https://ai.max66.xyz", adapter: "wallet", tokenEnv: "UPSTREAM_MAX_API_KEY" },
   { id: "viapi", name: "Viapi", baseUrl: "https://api.viapi.cc", adapter: "wallet", tokenEnv: "UPSTREAM_VIAPI_API_KEY" },
-  { id: "opr-tokents", name: "PaoluAPI", baseUrl: "https://opr.tokents.top", adapter: "wallet", tokenEnv: "UPSTREAM_OPR_TOKENTS_API_KEY" },
   { id: "hc-atom", name: "HC-ATOM 视频", baseUrl: "https://api-aigc.fzyinghe.com", adapter: "signed-business", tokenEnv: "UPSTREAM_HC_ATOM_BUSINESS_API_KEY", userIdEnv: "UPSTREAM_HC_ATOM_USER_ID", currency: "¥" },
 ].filter((definition) => (
   definition.id !== "hc-atom"
