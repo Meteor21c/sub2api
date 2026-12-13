@@ -334,7 +334,7 @@ func (s *ModelPlazaService) plazaAccountsSupportModel(ctx context.Context, g *Gr
 }
 
 func (s *ModelPlazaService) plazaAccountSupportsModel(ctx context.Context, g *Group, account *Account, platform, model string) bool {
-	if account.Platform != platform && !(mixedListingAccountAllowed(platform, account) && mixedListingModelAllowed(platform, model)) {
+	if account.Platform != platform && (!mixedListingAccountAllowed(platform, account) || !mixedListingModelAllowed(platform, model)) {
 		return false
 	}
 	if (g.RequireOAuthOnly && account.Type == AccountTypeAPIKey) || (g.RequirePrivacySet && !account.IsPrivacySet()) {
