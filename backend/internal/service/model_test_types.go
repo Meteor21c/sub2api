@@ -77,6 +77,7 @@ type ModelTestJob struct {
 	ExpiresAt       time.Time  `json:"expires_at"`
 	// Routing details are persisted for administrator inspection only.
 	UpstreamAccountID   *int64                     `json:"-"`
+	UpstreamTestCost    *float64                   `json:"-"`
 	UpstreamAccountName string                     `json:"-"`
 	UpstreamAttempts    []ModelTestUpstreamAttempt `json:"-"`
 	Manual              bool                       `json:"-"`

@@ -25,7 +25,10 @@ func businessWalletEstimate(w BusinessMonitorWallet) BusinessMonitorEstimate {
 		e.Cost = businessAmount(e.Revenue - *w.GrossProfit)
 		e.CoveredRequests = w.RequestCount - w.ExcludedMediaRequests
 	} else {
-		cost := 0.0
+		cost := w.TestCosts.EstimatedCost
+		if w.TestCosts.PricedRuns > 0 {
+			e.Cost = businessAmount(cost)
+		}
 		for _, b := range w.CostBasis {
 			if b.Excluded || b.RateStatus != "ok" || b.ProbeRate == nil || *b.ProbeRate < 0 || math.IsNaN(*b.ProbeRate) || math.IsInf(*b.ProbeRate, 0) {
 				continue
@@ -39,7 +42,7 @@ func businessWalletEstimate(w BusinessMonitorWallet) BusinessMonitorEstimate {
 			e.CoveredRequests += b.RequestCount
 			e.Cost = businessAmount(cost)
 		}
-		if w.RequestCount == 0 && w.Revenue == 0 && w.SubscriptionUsage == 0 {
+		if w.RequestCount == 0 && w.Revenue == 0 && w.SubscriptionUsage == 0 && w.TestCosts.Runs == 0 {
 			e.Cost = businessAmount(0)
 		}
 	}

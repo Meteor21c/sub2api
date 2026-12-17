@@ -99,6 +99,33 @@ describe('跨日经营报表', () => {
     vi.useRealTimers()
   })
 
+  it('区分后台实测与用户消费，未核价时不显示为零成本', async () => {
+    const testCosts = { runs: 3, manual_runs: 1, priced_runs: 2, estimated_cost: 0.125 }
+    mocks.getReport.mockResolvedValueOnce({ ...finalized,
+      summary: { ...finalized.summary, test_costs: testCosts },
+      wallets: [{ ...wallet, test_costs: testCosts }],
+      daily: [{ ...finalized.daily[0], test_costs: testCosts }]
+    })
+    const wrapper = mount(BusinessMonitorView)
+    await flushPromises()
+    const text = wrapper.get('[data-testid=test-costs]').text()
+    expect(text).toContain('后台实测 3 次')
+    expect(text).toContain('定时 2 次 · 手动 1 次')
+    expect(text).toContain('已计入成本 ¥0.125')
+    expect(text).toContain('1 次未核价')
+    expect(wrapper.text().match(/含实测 ¥0.125/g)).toHaveLength(2)
+    expect(wrapper.findAll('article')[0].text()).toContain('¥25.00')
+    expect(wrapper.findAll('article')[1].text()).toContain('¥20.00')
+    wrapper.unmount()
+    const unpriced = { ...testCosts, priced_runs: 0, estimated_cost: 0 }
+    mocks.getReport.mockResolvedValueOnce({ ...finalized, summary: { ...finalized.summary, test_costs: unpriced } })
+    const again = mount(BusinessMonitorView)
+    await flushPromises()
+    expect(again.get('[data-testid=test-costs]').text()).toContain('3 次未核价')
+    expect(again.get('[data-testid=test-costs]').text()).not.toContain('¥0')
+    again.unmount()
+  })
+
   it('跨零点固定修正日期，日结后自动替换暂估，不重复读取上游余额', async () => {
     mocks.getReport.mockResolvedValueOnce({ ...pending, pending_day: undefined, as_of: '2026-10-28T23:59:58+08:00' })
     const wrapper = mount(BusinessMonitorView)

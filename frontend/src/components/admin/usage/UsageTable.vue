@@ -75,7 +75,7 @@
                 <span class="mr-0.5">↳</span>{{ row.upstream_model }}
               </div>
             </div>
-            <div v-else-if="row.response_model && row.response_model !== row.model" class="space-y-0.5">
+            <div v-else-if="row.response_model && row.response_model !== row.model && row.response_model !== row.pricing_model" class="space-y-0.5">
               <div class="break-all font-medium text-gray-900 dark:text-white">
                 {{ row.model }}
               </div>
@@ -84,6 +84,9 @@
               </div>
             </div>
             <span v-else class="font-medium text-gray-900 dark:text-white">{{ row.model }}</span>
+            <p v-if="row.pricing_model" class="break-words text-[11px] font-medium text-primary-700 dark:text-primary-300">
+              {{ t('usage.pricedAs', { model: row.pricing_model }) }}
+            </p>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
               class="break-all pl-3 text-[11px]"

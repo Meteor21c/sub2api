@@ -88,6 +88,36 @@ func TestModelPlazaHandler_NilSettingServiceFailsClosed404(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, w.Code)
 }
 
+func TestToModelPlazaGroupDTO_ReviewTariff(t *testing.T) {
+	g := service.PlazaGroup{ID: 2, Platform: "openai", RateMultiplier: .16, Models: []service.PlazaModel{{
+		Name: "codex-auto-review", Platform: "openai",
+		ResponsePricing: &service.PlazaModel{Name: "gpt-6.1-sol", Platform: "openai", Pricing: &service.ChannelModelPricing{
+			BillingMode: service.BillingModeToken, InputPrice: testPtr(2e-6), OutputPrice: testPtr(10e-6), CacheReadPrice: testPtr(.1e-6),
+		}},
+	}}}
+	payload, err := json.Marshal(toModelPlazaGroupDTO(&g, nil))
+	require.NoError(t, err)
+	var wire struct {
+		Models []struct {
+			Name string `json:"name"`
+			Alt  *struct {
+				Name    string         `json:"name"`
+				Pricing map[string]any `json:"pricing"`
+			} `json:"response_pricing"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &wire))
+	require.Len(t, wire.Models, 1)
+	require.Equal(t, "codex-auto-review", wire.Models[0].Name)
+	require.NotNil(t, wire.Models[0].Alt)
+	require.Equal(t, "gpt-6.1-sol", wire.Models[0].Alt.Name)
+	require.Equal(t, 2e-6, wire.Models[0].Alt.Pricing["input_price"])
+	require.Equal(t, 10e-6, wire.Models[0].Alt.Pricing["output_price"])
+	require.Equal(t, .1e-6, wire.Models[0].Alt.Pricing["cache_read_price"])
+	require.NotContains(t, string(payload), "account_id")
+	require.NotContains(t, string(payload), "base_url")
+}
+
 func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	g := service.PlazaGroup{
 		ID: 2, Name: "vip", Description: "d", Platform: "anthropic",

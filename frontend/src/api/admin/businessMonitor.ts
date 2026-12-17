@@ -1,6 +1,12 @@
 import { apiClient } from '../client'
 
 export type BusinessPeriod = 'day' | 'week' | 'month' | 'year'
+export interface BusinessTestCosts {
+  runs: number
+  manual_runs: number
+  priced_runs: number
+  estimated_cost: number
+}
 export interface BusinessEstimate {
   revenue: number
   cost: number | null
@@ -10,6 +16,7 @@ export interface BusinessEstimate {
   uncovered_requests: number
 }
 export interface BusinessSummary {
+  test_costs?: BusinessTestCosts
   estimate: BusinessEstimate
   revenue: number
   subscription_usage: number
@@ -24,6 +31,7 @@ export interface BusinessSummary {
   partial: boolean
 }
 export interface BusinessWallet {
+  test_costs?: BusinessTestCosts
   estimate: BusinessEstimate
   key: string
   base_url: string
@@ -54,6 +62,7 @@ export interface BusinessWallet {
   rate_status: string
 }
 export interface BusinessDaily {
+  test_costs?: BusinessTestCosts
   estimate: BusinessEstimate
   date: string
   revenue: number

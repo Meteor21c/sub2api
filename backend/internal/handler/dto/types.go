@@ -609,6 +609,8 @@ type UsageLog struct {
 	// features_config.expose_response_model and it differs from Model. The
 	// intermediate mapping chain is never exposed.
 	ResponseModel *string `json:"response_model,omitempty"`
+	// Public tariff selected at billing time, never an unfiltered upstream name.
+	PricingModel *string `json:"pricing_model,omitempty"`
 	// ServiceTier records the OpenAI service tier used for billing, e.g. "priority" / "flex".
 	ServiceTier *string `json:"service_tier,omitempty"`
 	// ReasoningEffort is the client-requested effort (mapping-hidden, like Model).

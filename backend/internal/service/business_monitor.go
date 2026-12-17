@@ -474,7 +474,9 @@ func businessFinalizeWallet(w *BusinessMonitorWallet) {
 	if w.Partial && w.Status == "ok" {
 		w.Status = "partial"
 	}
-	if w.ExpectedCost == nil && !businessOnlyExcludedMedia(w) {
+	if w.TestCosts.PricedRuns < w.TestCosts.Runs {
+		w.Messages = append(w.Messages, fmt.Sprintf("成本待确认：%d 次后台实测缺少可靠用量或价格，暂不核对余额偏差", w.TestCosts.Runs-w.TestCosts.PricedRuns))
+	} else if w.ExpectedCost == nil && !businessOnlyExcludedMedia(w) {
 		w.Messages = append(w.Messages, "成本待确认：有用量的渠道缺少有效上游探测倍率，不使用本地记账倍率或默认1")
 	}
 	if w.GrossProfit != nil && *w.GrossProfit < -0.2 && w.Revenue > 0 {

@@ -67,6 +67,7 @@ type modelPlazaTimePricing struct {
 // modelPlazaModel 广场模型条目：实收口径展示定价（白名单形态）+ 官方参考价。
 type modelPlazaModel struct {
 	Name            string                        `json:"name"`
+	ResponsePricing *modelPlazaModel              `json:"response_pricing,omitempty"`
 	Platform        string                        `json:"platform"`
 	Pricing         *userSupportedModelPricing    `json:"pricing"`
 	OfficialPricing *modelPlazaOfficialPricing    `json:"official_pricing"`
@@ -205,16 +206,12 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 	models := make([]modelPlazaModel, 0, len(g.Models))
 	for i := range g.Models {
 		m := &g.Models[i]
-		models = append(models, modelPlazaModel{
-			Name:             m.Name,
-			Platform:         m.Platform,
-			Pricing:          toUserPricing(m.Pricing),
-			OfficialPricing:  toModelPlazaOfficialPricing(m.OfficialPricing),
-			PricingSource:    m.PricingSource,
-			FixedVideoPrice:  m.FixedVideoPrice,
-			LongContextBasis: string(m.LongContextBasis),
-			TimePricing:      toModelPlazaTimePricing(m.TimePricing),
-		})
+		row := toPlazaModelDTO(m)
+		if m.ResponsePricing != nil {
+			alt := toPlazaModelDTO(m.ResponsePricing)
+			row.ResponsePricing = &alt
+		}
+		models = append(models, row)
 	}
 	dto := modelPlazaGroup{
 		ID:                        g.ID,
@@ -239,6 +236,19 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64) mo
 		dto.UserRateMultiplier = &rate
 	}
 	return dto
+}
+
+func toPlazaModelDTO(m *service.PlazaModel) modelPlazaModel {
+	return modelPlazaModel{
+		Name:             m.Name,
+		Platform:         m.Platform,
+		Pricing:          toUserPricing(m.Pricing),
+		OfficialPricing:  toModelPlazaOfficialPricing(m.OfficialPricing),
+		PricingSource:    m.PricingSource,
+		FixedVideoPrice:  m.FixedVideoPrice,
+		LongContextBasis: string(m.LongContextBasis),
+		TimePricing:      toModelPlazaTimePricing(m.TimePricing),
+	}
 }
 
 // toModelPlazaTimePricing 转换分时倍率；nil 透传（JSON 省略）。

@@ -25,7 +25,9 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
-	Name            string
+	Name string
+	// Optional second price card, displayed under the original request ID.
+	ResponsePricing *PlazaModel
 	Platform        string
 	Pricing         *ChannelModelPricing
 	OfficialPricing *PlazaOfficialPricing
@@ -283,6 +285,20 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			s.fillDisplayPricing(ctx, m, g)
 			m.OfficialPricing = s.lookupOfficialPricing(ctx, m.Name, officialMemo)
+			if m.Name == codexAutoReviewModel && m.Platform == PlatformOpenAI {
+				for _, account := range accountsByGroup[gid] {
+					if !solReviewRoute(account, g) || !s.plazaAccountSupportsModel(ctx, g, account, m.Platform, m.Name) ||
+						!solReviewSchedule(ctx, s.resolver, s.billingService, g) {
+						continue
+					}
+					alt := &PlazaModel{Name: solReviewModel, Platform: m.Platform, OfficialPricing: s.lookupOfficialPricing(ctx, solReviewModel, officialMemo)}
+					s.fillDisplayPricing(ctx, alt, g)
+					if alt.Pricing != nil {
+						m.ResponsePricing = alt
+					}
+					break
+				}
+			}
 		}
 		out = append(out, *pg)
 	}

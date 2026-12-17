@@ -93,7 +93,9 @@ vi.mock('vue-i18n', async () => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => localizedMessages[locale][key] ?? messages[key] ?? key,
+      t: (key: string, vars?: { model?: string }) => key === 'usage.pricedAs'
+        ? `Priced as ${vars?.model}`
+        : localizedMessages[locale][key] ?? messages[key] ?? key,
     }),
   }
 })
@@ -510,6 +512,20 @@ describe('admin UsageTable tooltip', () => {
     const text = wrapper.text()
     expect(text).toContain('gpt-5.5')
     expect(text.includes('↳gpt-5.5-2026-01-01') || text.includes('↳ gpt-5.5-2026-01-01')).toBe(visible)
+  })
+
+  it('labels the actual billed card only once, without changing the requested model', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [{ ...baseImageRow, model: 'codex-auto-review', pricing_model: 'gpt-6.1-sol', response_model: 'gpt-6.1-sol' }],
+        loading: false, columns: [], showAccountBilling: false
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } }
+    })
+    expect(wrapper.text()).toContain('codex-auto-review')
+    expect(wrapper.text()).toContain('Priced as gpt-6.1-sol')
+    expect(wrapper.text().match(/gpt-6\.1-sol/g)).toHaveLength(1)
+    wrapper.unmount()
   })
 
   it('shows requested and forwarded reasoning effort separately when they differ', () => {

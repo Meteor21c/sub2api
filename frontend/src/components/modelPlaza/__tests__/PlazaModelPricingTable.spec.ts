@@ -66,6 +66,29 @@ function mountTable(
 }
 
 describe('PlazaModelPricingTable', () => {
+  it('shows the response tariff with the same request ID and the effective personal rate', async () => {
+    const sol = tokenModel({ name: 'gpt-6.1-sol', platform: 'openai' })
+    Object.assign(sol.pricing!, { input_price: 2e-6, output_price: 10e-6, cache_read_price: .1e-6, cache_write_price: null })
+    const review = tokenModel({ name: 'codex-auto-review', platform: 'openai', response_pricing: sol })
+    Object.assign(review.pricing!, { input_price: .2e-6, output_price: 1.2e-6, cache_read_price: .02e-6 })
+    const wrapper = mountTable([review], .16)
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('modelPlaza.table.defaultRate')
+    expect(rows[0].findAll('td')[1].text()).toBe('$0.032')
+    expect(rows[1].text()).toContain('modelPlaza.table.responseRate')
+    const cells = rows[1].findAll('td')
+    expect(cells[1].text()).toBe('$0.32')
+    expect(cells[2].text()).toBe('$1.60')
+    expect(cells[3].text()).toContain('$0.016')
+    await rows[1].get('button').trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith('codex-auto-review')
+    copyToClipboard.mockClear()
+    await wrapper.setProps({ userRateMultiplier: .12 })
+    expect(rows[1].findAll('td')[1].text()).toBe('$0.24')
+    wrapper.unmount()
+  })
+
   it('displays RMB for the domestic sale price and the verified domestic reference separately', () => {
     const model = tokenModel({ name: 'minimax-m4', platform: 'minimax' })
     model.official_pricing = { ...model.official_pricing!, currency: 'CNY', input_price: 5e-6 }

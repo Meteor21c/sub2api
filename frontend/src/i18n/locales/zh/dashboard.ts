@@ -383,6 +383,7 @@ export default {
     requestedModel: '请求',
     upstreamModel: '上游',
     responseModel: '实际响应模型',
+    pricedAs: '按 {model} 计费',
 	  sentUpstreamModel: '发往上游',
 	  upstreamResponseModel: '上游响应',
 	  upstreamModelMismatch: '上游响应模型不一致',
@@ -694,6 +695,8 @@ export default {
     table: {
       model: '模型',
       copyModelId: '复制模型 ID {model}',
+      defaultRate: '常规价格',
+      responseRate: '返回 {model} 时按此价计费',
       input: '输入',
       output: '输出',
       cache: '缓存',

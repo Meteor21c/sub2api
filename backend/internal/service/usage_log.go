@@ -124,7 +124,7 @@ type UsageLog struct {
 	ChannelID *int64
 	// ModelMappingChain 模型映射链，如 "a→b→c"
 	ModelMappingChain *string
-	// BillingTier 计费层级标签（per_request/image 模式）
+	// BillingTier 计费层级标签（按次、图片或指定的审核计价档）
 	BillingTier *string
 	// BillingMode 计费模式：token/image
 	BillingMode *string

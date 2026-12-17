@@ -58,7 +58,7 @@
       </thead>
       <tbody>
         <tr
-          v-for="{ model: m, period, key } in rows"
+          v-for="{ model: m, period, key, priceFor } in rows"
           :key="key"
           class="border-b border-gray-100 transition-colors last:border-b-0 hover:bg-gray-50/70 dark:border-dark-800 dark:hover:bg-dark-800/50"
         >
@@ -76,6 +76,13 @@
                 >
                   <Icon name="copy" size="sm" aria-hidden="true" />
                 </button>
+              </span>
+              <span
+                v-if="priceFor || m.response_pricing"
+                class="basis-full text-xs leading-5"
+                :class="priceFor ? 'font-medium text-primary-700 dark:text-primary-300' : 'text-gray-500 dark:text-dark-400'"
+              >
+                {{ priceFor ? t('modelPlaza.table.responseRate', { model: priceFor }) : t('modelPlaza.table.defaultRate') }}
               </span>
               <!-- 时段徽章紧跟模型名,其余徽章排在后面,空间不足时先换行的是它们 -->
               <span
@@ -440,19 +447,24 @@ const MIN_DECIMALS = 2
 /** 表格行:每个模型一行标准价;配置了分时倍率的模型再按时段各加一行。 */
 interface PlazaRow {
   model: PlazaModel
+  priceFor?: string
   period: PlazaTimePricingPeriod | null
   key: string
 }
 
+function priceRows(model: PlazaModel, priceFor?: string): PlazaRow[] {
+  const key = `${model.platform}:${model.name}:${priceFor || 'base'}`
+  return [
+    { model, priceFor, period: null, key },
+    ...timePeriods(model).map((period, idx) => ({ model, priceFor, period, key: `${key}:${idx}` }))
+  ]
+}
+
 const rows = computed<PlazaRow[]>(() =>
   sortedModels.value.flatMap((m) => {
-    const base: PlazaRow = { model: m, period: null, key: `${m.platform}:${m.name}` }
-    const periodRows = timePeriods(m).map<PlazaRow>((p, idx) => ({
-      model: m,
-      period: p,
-      key: `${m.platform}:${m.name}:${idx}`
-    }))
-    return [base, ...periodRows]
+    const alt = m.response_pricing
+    // Keep copying the requested ID on either price row.
+    return alt ? [...priceRows(m), ...priceRows({ ...alt, name: m.name }, alt.name)] : priceRows(m)
   })
 )
 

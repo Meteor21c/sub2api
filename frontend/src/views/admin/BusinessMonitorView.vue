@@ -55,12 +55,20 @@
             <p class="text-sm leading-6 text-gray-500 dark:text-gray-400">{{ metric.help }}</p>
           </article>
         </section>
+        <p v-if="report.summary.test_costs?.runs" data-testid="test-costs" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-600 dark:text-gray-300">
+          <strong>后台实测 {{ report.summary.test_costs.runs }} 次</strong>
+          <span>定时 {{ report.summary.test_costs.runs - report.summary.test_costs.manual_runs }} 次 · 手动 {{ report.summary.test_costs.manual_runs }} 次</span>
+          <span v-if="report.summary.test_costs.priced_runs">已计入成本 {{ businessMoney(report.summary.test_costs.estimated_cost) }}</span>
+          <span v-if="report.summary.test_costs.runs > report.summary.test_costs.priced_runs" class="text-amber-700 dark:text-amber-300">
+            {{ report.summary.test_costs.runs - report.summary.test_costs.priced_runs }} 次未核价
+          </span>
+        </p>
         <p v-if="report.summary.subscription_usage" class="text-sm text-gray-500">套餐用量 {{ businessMoney(report.summary.subscription_usage) }}，不计入按次消费毛利。</p>
 
         <details class="space-y-5" data-testid="reconciliation-details">
           <summary class="cursor-pointer text-base font-medium text-gray-600 dark:text-gray-300">查看渠道明细与余额核对</summary>
           <p class="text-sm text-gray-500">已采样钱包消耗 {{ businessMoney(report.summary.balance_cost) }} · 异常线索 {{ report.summary.anomaly_count }}。余额核对独立展示，不影响上方估算。</p>
-          <p class="text-sm leading-6 text-gray-500 dark:text-gray-400">偏差 = 钱包整体消耗 − 估算成本。正数表示钱包多支出。采样时间、后台实测和上游结算规则均可能产生差额，核对完整后超出阈值才提醒。</p>
+          <p class="text-sm leading-6 text-gray-500 dark:text-gray-400">偏差 = 钱包整体消耗 − 估算成本。后台实测仅计入有用量和有效价格的成功任务。用户自测已计入客户消费。</p>
 
         <section class="card overflow-hidden">
           <div class="border-b border-gray-100 px-5 py-5 dark:border-dark-600">
@@ -77,7 +85,10 @@
                   <tr class="align-top">
                     <td class="min-w-[240px] px-5 py-4"><p class="font-semibold">{{ wallet.name || wallet.base_url }}</p><p class="mt-1 break-all text-sm text-gray-500">{{ wallet.base_url }}</p><div class="mt-2 flex flex-wrap gap-2"><span class="rounded-full px-2.5 py-1 text-sm" :class="statusClass(wallet.status)">{{ statusText(wallet.status) }}</span><span class="rounded-full bg-gray-100 px-2.5 py-1 text-sm text-gray-600 dark:bg-dark-700 dark:text-gray-300">{{ wallet.account_ids?.length || 0 }} 个渠道</span></div></td>
                     <td class="whitespace-nowrap px-4 py-4 tabular-nums">{{ businessMoney(wallet.revenue) }}<p v-if="wallet.estimate.uncovered_requests" class="mt-2 text-sm text-gray-500">未覆盖 {{ businessMoney(wallet.estimate.uncovered_revenue) }} / {{ wallet.estimate.uncovered_requests }} 次</p></td>
-                    <td class="whitespace-nowrap px-4 py-4 tabular-nums">{{ estimateMoney(wallet.estimate.cost) }}</td>
+                    <td class="whitespace-nowrap px-4 py-4 tabular-nums">
+                      {{ estimateMoney(wallet.estimate.cost) }}
+                      <p v-if="wallet.test_costs?.runs" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ testCostLabel(wallet.test_costs) }}</p>
+                    </td>
                     <td class="whitespace-nowrap px-4 py-4 tabular-nums">{{ businessMoney(wallet.balance_cost) }}<p class="mt-2 text-sm text-gray-500">{{ businessMoney(wallet.balance_start) }} → {{ businessMoney(wallet.balance_end) }}</p></td>
                     <td class="whitespace-nowrap px-4 py-4 font-semibold tabular-nums" :class="(wallet.estimate.gross_profit ?? 0) < 0 ? 'text-red-600' : ''">{{ estimateMoney(wallet.estimate.gross_profit) }}</td>
                     <td class="whitespace-nowrap px-4 py-4 tabular-nums"><span :class="{ 'font-semibold text-red-600 dark:text-red-400': wallet.status === 'overspend' }">{{ signedMoney(wallet.deviation) }}</span><p class="mt-2 text-sm text-gray-500">提醒阈值 {{ businessMoney(wallet.tolerance) }}</p></td>
@@ -142,7 +153,10 @@
             <tbody class="divide-y divide-gray-100 dark:divide-dark-600"><tr v-for="day in visibleDays" :key="day.date">
               <td class="px-5 py-4"><button class="font-medium text-primary-600" @click="viewDay(day.date)">{{ day.date }}</button><span v-if="day.date === report.pending_day" class="ml-2 text-sm text-amber-700 dark:text-amber-300">日结中</span></td>
               <td class="px-5 py-4">{{ businessMoney(day.revenue) }}<p v-if="day.estimate.uncovered_requests" class="mt-1 text-sm text-gray-500">未覆盖 {{ businessMoney(day.estimate.uncovered_revenue) }}</p></td>
-              <td class="px-5 py-4">{{ estimateMoney(day.estimate.cost) }}</td>
+              <td class="px-5 py-4">
+                {{ estimateMoney(day.estimate.cost) }}
+                <p v-if="day.test_costs?.runs" class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ testCostLabel(day.test_costs) }}</p>
+              </td>
               <td class="px-5 py-4" :class="(day.estimate.gross_profit ?? 0) < 0 ? 'text-red-600' : ''">{{ estimateMoney(day.estimate.gross_profit) }}</td>
               <td class="px-5 py-4">{{ businessMoney(day.balance_cost) }}</td><td class="px-5 py-4 text-sm text-gray-500">{{ businessCoverage(day.estimate, day.revenue) }}</td>
             </tr><tr v-if="!visibleDays.length"><td colspan="6" class="p-8 text-center text-gray-500">尚无每日汇总，历史用量正在按日整理。</td></tr></tbody>
@@ -168,7 +182,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
-import { businessMonitorAPI, type BusinessPeriod, type BusinessReport, type BusinessWallet, type BusinessBalanceSnapshot } from '@/api/admin/businessMonitor'
+import { businessMonitorAPI, type BusinessPeriod, type BusinessReport, type BusinessWallet, type BusinessBalanceSnapshot, type BusinessTestCosts } from '@/api/admin/businessMonitor'
 import { businessMoney, businessTime, shanghaiDay, businessCoverage, estimateMoney } from './businessMonitorFormatting'
 
 const periods: { value: BusinessPeriod; label: string }[] = [{ value: 'day', label: '日' }, { value: 'week', label: '周' }, { value: 'month', label: '月' }, { value: 'year', label: '年' }]
@@ -213,6 +227,11 @@ const visibleDays = computed(() => {
   const days = [...(report.value?.daily || [])].sort((a, b) => b.date.localeCompare(a.date))
   return showAllDays.value ? days : days.slice(0, 31)
 })
+function testCostLabel(c: BusinessTestCosts) {
+  const priced = c.priced_runs ? `含实测 ${businessMoney(c.estimated_cost)}` : '后台实测'
+  const missing = c.runs - c.priced_runs
+  return missing ? `${priced} · ${missing} 次未核价` : `${priced} · ${c.runs} 次`
+}
 function signedMoney(value: number | null): string {
   if (value == null || !Number.isFinite(value)) return '—'
   const sign = Math.abs(value) < 0.00005 ? '' : value > 0 ? '+' : '−'

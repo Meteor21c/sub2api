@@ -2,24 +2,42 @@ package service
 
 import "time"
 
+// These counts refer only to successful, owner-funded model tests. A zero
+// amount with no priced runs is unknown, not a free generation.
+type BusinessMonitorTestCosts struct {
+	Runs          int64   `json:"runs"`
+	ManualRuns    int64   `json:"manual_runs"`
+	PricedRuns    int64   `json:"priced_runs"`
+	EstimatedCost float64 `json:"estimated_cost"`
+}
+
+func (c *BusinessMonitorTestCosts) add(other BusinessMonitorTestCosts) {
+	c.Runs += other.Runs
+	c.ManualRuns += other.ManualRuns
+	c.PricedRuns += other.PricedRuns
+	c.EstimatedCost += other.EstimatedCost
+}
+
 // Financial amounts use the owner's configured 1:1 bookkeeping unit. They are
 // operational estimates, not a substitute for a supplier settlement ledger.
 type BusinessMonitorSummary struct {
-	Estimate              BusinessMonitorEstimate `json:"estimate"`
-	Revenue               float64                 `json:"revenue"`
-	SubscriptionUsage     float64                 `json:"subscription_usage"`
-	ExcludedMediaRevenue  float64                 `json:"excluded_media_revenue"`
-	ExcludedMediaRequests int64                   `json:"excluded_media_requests"`
-	ExpectedCost          *float64                `json:"expected_cost"`
-	GrossProfit           *float64                `json:"gross_profit"`
-	BalanceCost           *float64                `json:"balance_cost"`
-	ObservedProfit        *float64                `json:"observed_profit"`
-	Deviation             *float64                `json:"deviation"`
-	AnomalyCount          int                     `json:"anomaly_count"`
-	Partial               bool                    `json:"partial"`
+	TestCosts             BusinessMonitorTestCosts `json:"test_costs"`
+	Estimate              BusinessMonitorEstimate  `json:"estimate"`
+	Revenue               float64                  `json:"revenue"`
+	SubscriptionUsage     float64                  `json:"subscription_usage"`
+	ExcludedMediaRevenue  float64                  `json:"excluded_media_revenue"`
+	ExcludedMediaRequests int64                    `json:"excluded_media_requests"`
+	ExpectedCost          *float64                 `json:"expected_cost"`
+	GrossProfit           *float64                 `json:"gross_profit"`
+	BalanceCost           *float64                 `json:"balance_cost"`
+	ObservedProfit        *float64                 `json:"observed_profit"`
+	Deviation             *float64                 `json:"deviation"`
+	AnomalyCount          int                      `json:"anomaly_count"`
+	Partial               bool                     `json:"partial"`
 }
 
 type BusinessMonitorWallet struct {
+	TestCosts                      BusinessMonitorTestCosts   `json:"test_costs"`
 	Estimate                       *BusinessMonitorEstimate   `json:"estimate,omitempty"`
 	Key                            string                     `json:"key"`
 	BaseURL                        string                     `json:"base_url"`
@@ -72,17 +90,18 @@ type BusinessMonitorCostBasis struct {
 }
 
 type BusinessMonitorDaily struct {
-	Estimate              BusinessMonitorEstimate `json:"estimate"`
-	Date                  string                  `json:"date"`
-	Revenue               float64                 `json:"revenue"`
-	SubscriptionUsage     float64                 `json:"subscription_usage"`
-	ExcludedMediaRevenue  float64                 `json:"excluded_media_revenue"`
-	ExcludedMediaRequests int64                   `json:"excluded_media_requests"`
-	ExpectedCost          *float64                `json:"expected_cost"`
-	GrossProfit           *float64                `json:"gross_profit"`
-	BalanceCost           *float64                `json:"balance_cost"`
-	ObservedProfit        *float64                `json:"observed_profit"`
-	Partial               bool                    `json:"partial"`
+	TestCosts             BusinessMonitorTestCosts `json:"test_costs"`
+	Estimate              BusinessMonitorEstimate  `json:"estimate"`
+	Date                  string                   `json:"date"`
+	Revenue               float64                  `json:"revenue"`
+	SubscriptionUsage     float64                  `json:"subscription_usage"`
+	ExcludedMediaRevenue  float64                  `json:"excluded_media_revenue"`
+	ExcludedMediaRequests int64                    `json:"excluded_media_requests"`
+	ExpectedCost          *float64                 `json:"expected_cost"`
+	GrossProfit           *float64                 `json:"gross_profit"`
+	BalanceCost           *float64                 `json:"balance_cost"`
+	ObservedProfit        *float64                 `json:"observed_profit"`
+	Partial               bool                     `json:"partial"`
 }
 
 type BusinessMonitorRateChange struct {

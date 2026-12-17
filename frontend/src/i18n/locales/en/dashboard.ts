@@ -378,6 +378,7 @@ export default {
     requestedModel: 'Requested',
     upstreamModel: 'Upstream',
     responseModel: 'Actual response model',
+    pricedAs: 'Billed as {model}',
 	  sentUpstreamModel: 'Sent upstream',
 	  upstreamResponseModel: 'Upstream response',
 	  upstreamModelMismatch: 'Response model mismatch',
@@ -689,6 +690,8 @@ export default {
     table: {
       model: 'Model',
       copyModelId: 'Copy model ID {model}',
+      defaultRate: 'Standard price',
+      responseRate: 'Applies when the response model is {model}',
       input: 'Input',
       output: 'Output',
       cache: 'Cache',

@@ -174,6 +174,32 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 		wallets[key] = w
 		return w
 	}
+	walletFor := func(accountID int64) (*BusinessMonitorWallet, businessAccount) {
+		a, ok := catalog[accountID]
+		if !ok {
+			a = businessAccount{ID: accountID, Name: fmt.Sprintf("历史账号 #%d", accountID), Key: fmt.Sprintf("unmapped:account:%d", accountID), RateStatus: "unknown"}
+		}
+		w := get(a.Key, a.Name)
+		for _, id := range w.AccountIDs {
+			if id == accountID {
+				return w, a
+			}
+		}
+		w.AccountIDs = append(w.AccountIDs, accountID)
+		if a.Deleted {
+			message := fmt.Sprintf("%s（#%d）已移除，当日用量仍归入原钱包", a.Name, a.ID)
+			if a.ProbeRate != nil {
+				message += "，成本按移除时有效的探测倍率估算"
+			}
+			w.Messages = append(w.Messages, message)
+		}
+		if strings.HasPrefix(a.Key, "unmapped:") {
+			w.Status = "uncovered"
+			w.Partial = true
+			w.Messages = append(w.Messages, "渠道没有可匹配的 base_url 或余额接口")
+		}
+		return w, a
+	}
 	// Latest metadata is bounded by the number of wallets, not request volume.
 	meta, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON(wallet_key) wallet_key,name FROM business_monitor_samples ORDER BY wallet_key,observed_at DESC`)
 	if err != nil {
@@ -223,28 +249,7 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 			_ = rows.Close()
 			return nil, err
 		}
-		a, ok := catalog[accountID]
-		if !ok {
-			a = businessAccount{ID: accountID, Name: fmt.Sprintf("历史账号 #%d", accountID), Key: fmt.Sprintf("unmapped:account:%d", accountID), RateStatus: "unknown"}
-		}
-		w := get(a.Key, a.Name)
-		foundAccount := false
-		for _, id := range w.AccountIDs {
-			if id == accountID {
-				foundAccount = true
-				break
-			}
-		}
-		if !foundAccount {
-			w.AccountIDs = append(w.AccountIDs, accountID)
-			if a.Deleted {
-				message := fmt.Sprintf("%s（#%d）已移除，当日用量仍归入原钱包", a.Name, a.ID)
-				if a.ProbeRate != nil {
-					message += "，成本按移除时有效的探测倍率估算"
-				}
-				w.Messages = append(w.Messages, message)
-			}
-		}
+		w, a := walletFor(accountID)
 		w.Revenue += revenue
 		w.SubscriptionUsage += subscription
 		businessApplyProbeCost(w, a, BusinessMonitorCostBasis{StandardCost: basis, SubscriptionStandardCost: subscriptionBasis, Revenue: revenue, SubscriptionUsage: subscription, RequestCount: requests, UsageKind: usageKind})
@@ -253,11 +258,6 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 			w.RateStatus = a.RateStatus
 		} else if w.RateStatus != a.RateStatus {
 			w.RateStatus = "mixed"
-		}
-		if strings.HasPrefix(a.Key, "unmapped:") {
-			w.Status = "uncovered"
-			w.Partial = true
-			w.Messages = append(w.Messages, "渠道没有可匹配的 base_url 或余额接口")
 		}
 		if day.Equal(businessDay(time.Now())) && a.ProbeRate != nil && a.RateStatus == "ok" && standard > 0 && subscription == 0 {
 			// Only compare pure multipliers when the local standard pricing bases
@@ -273,6 +273,26 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 	}
 	err = rows.Err()
 	_ = rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	tests, err := tx.QueryContext(ctx, `SELECT account_id,runs,manual_runs,priced_runs,estimated_cost
+		FROM business_monitor_test_costs WHERE day=$1`, day.In(businessLocation).Format("2006-01-02"))
+	if err != nil {
+		return nil, err
+	}
+	for tests.Next() {
+		var accountID int64
+		var costs BusinessMonitorTestCosts
+		if err := tests.Scan(&accountID, &costs.Runs, &costs.ManualRuns, &costs.PricedRuns, &costs.EstimatedCost); err != nil {
+			_ = tests.Close()
+			return nil, err
+		}
+		w, _ := walletFor(accountID)
+		businessApplyTestCosts(w, costs)
+	}
+	err = tests.Err()
+	_ = tests.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -555,7 +575,7 @@ func (s *BusinessMonitorService) Report(ctx context.Context, period, date string
 			continue
 		}
 		summary := businessSummarize(wallets)
-		report.Daily = append(report.Daily, BusinessMonitorDaily{Estimate: summary.Estimate, Date: key, Revenue: summary.Revenue, SubscriptionUsage: summary.SubscriptionUsage, ExcludedMediaRevenue: summary.ExcludedMediaRevenue, ExcludedMediaRequests: summary.ExcludedMediaRequests, ExpectedCost: summary.ExpectedCost, GrossProfit: summary.GrossProfit, BalanceCost: summary.BalanceCost, ObservedProfit: summary.ObservedProfit, Partial: summary.Partial})
+		report.Daily = append(report.Daily, BusinessMonitorDaily{TestCosts: summary.TestCosts, Estimate: summary.Estimate, Date: key, Revenue: summary.Revenue, SubscriptionUsage: summary.SubscriptionUsage, ExcludedMediaRevenue: summary.ExcludedMediaRevenue, ExcludedMediaRequests: summary.ExcludedMediaRequests, ExpectedCost: summary.ExpectedCost, GrossProfit: summary.GrossProfit, BalanceCost: summary.BalanceCost, ObservedProfit: summary.ObservedProfit, Partial: summary.Partial})
 		for _, w := range wallets {
 			estimate := businessWalletEstimate(w)
 			w.Estimate = &estimate
@@ -621,6 +641,7 @@ func businessSummarize(wallets []BusinessMonitorWallet) BusinessMonitorSummary {
 	var requests int64
 	for _, w := range wallets {
 		businessMergeEstimate(&s.Estimate, businessWalletEstimate(w))
+		s.TestCosts.add(w.TestCosts)
 		s.Revenue += w.Revenue
 		s.SubscriptionUsage += w.SubscriptionUsage
 		s.ExcludedMediaRevenue += w.ExcludedMediaRevenue
@@ -661,7 +682,7 @@ func businessSummarize(wallets []BusinessMonitorWallet) BusinessMonitorSummary {
 	if knownProfit > 0 {
 		s.ObservedProfit = &observed
 	}
-	if len(wallets) == 0 || requests > 0 && requests == s.ExcludedMediaRequests {
+	if len(wallets) == 0 || requests > 0 && requests == s.ExcludedMediaRequests && s.TestCosts.Runs == 0 {
 		s.ExpectedCost, s.GrossProfit = nil, nil
 	}
 	return s
@@ -687,6 +708,7 @@ func businessMergeWallet(to *BusinessMonitorWallet, from BusinessMonitorWallet) 
 	to.ExcludedMediaSubscriptionUsage += from.ExcludedMediaSubscriptionUsage
 	to.ExcludedMediaRequests += from.ExcludedMediaRequests
 	to.CostBasis = append(to.CostBasis, from.CostBasis...)
+	to.TestCosts.add(from.TestCosts)
 	to.RequestCount += from.RequestCount
 	if businessOnlyExcludedMedia(to) {
 		to.ExpectedCost, to.SubscriptionExpectedCost, to.GrossProfit, to.Tolerance = nil, nil, nil, nil

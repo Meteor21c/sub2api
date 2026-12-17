@@ -463,6 +463,7 @@ func (s *ModelTestService) runScheduled(ctx context.Context, j *ModelTestJob) {
 		j.ErrorCode = "empty_output"
 		return
 	}
+	j.UpstreamTestCost = result.upstreamTestCost
 	j.Status = "succeeded"
 	j.ErrorCode = ""
 }

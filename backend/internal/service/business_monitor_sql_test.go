@@ -31,11 +31,19 @@ func TestBusinessMonitorSQLIntegration(t *testing.T) {
 	_, err = db.ExecContext(ctx, `
 CREATE TABLE accounts(id BIGINT PRIMARY KEY,name TEXT,credentials JSONB,extra JSONB,deleted_at TIMESTAMPTZ);
 CREATE TABLE groups(id BIGINT PRIMARY KEY,name TEXT,rate_multiplier NUMERIC,deleted_at TIMESTAMPTZ);
+CREATE TABLE model_test_jobs(source TEXT,status TEXT,upstream_account_id BIGINT,manual BOOLEAN,completed_at TIMESTAMPTZ);
 CREATE TABLE usage_logs(account_id BIGINT,actual_cost NUMERIC,billing_type INT,account_stats_cost NUMERIC,total_cost NUMERIC,account_rate_multiplier NUMERIC,created_at TIMESTAMPTZ);
 ALTER TABLE usage_logs ADD COLUMN image_count INT DEFAULT 0, ADD COLUMN video_count INT DEFAULT 0, ADD COLUMN image_output_tokens INT DEFAULT 0, ADD COLUMN billing_mode TEXT, ADD COLUMN inbound_endpoint TEXT;
 INSERT INTO groups(id,name,rate_multiplier) VALUES(1,'test group',0.2);
 INSERT INTO accounts(id,name,credentials,extra) VALUES(1,'test supplier','{"base_url":"https://Supplier.Example.Test/"}','{}');`)
 	if err != nil {
+		t.Fatal(err)
+	}
+	testCostsSQL, err := os.ReadFile("../../migrations/256_business_monitor_test_costs.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, string(testCostsSQL)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = db.ExecContext(ctx, `INSERT INTO usage_logs(account_id,actual_cost,billing_type,account_stats_cost,total_cost,account_rate_multiplier,created_at) VALUES(1,2,0,10,10,1,$1)`, businessDay(time.Now()))
@@ -197,6 +205,20 @@ INSERT INTO accounts(id,name,credentials,extra) VALUES(1,'test supplier','{"base
 	if e.Cost == nil || *e.Cost != 3 || e.GrossProfit == nil || *e.GrossProfit != 1 || e.Revenue != 4 || e.UncoveredRevenue != 11 || e.UncoveredRequests != 3 {
 		t.Fatalf("mixed-wallet overview lost covered usage or included unknown profit: %+v", e)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_test_costs VALUES ($1,1,2,1,1,0.125),($1,2,1,0,1,0.25)`, businessDay(time.Now()).Format("2006-01-02")); err != nil {
+		t.Fatal(err)
+	}
+	report, err = s.Report(ctx, "day", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTests := BusinessMonitorTestCosts{Runs: 3, ManualRuns: 1, PricedRuns: 2, EstimatedCost: .375}
+	if report.Summary.TestCosts != wantTests || report.Daily[0].TestCosts != wantTests || report.Wallets[0].TestCosts != wantTests ||
+		report.Summary.Estimate.Cost == nil || *report.Summary.Estimate.Cost != 3.375 ||
+		*report.Summary.Estimate.GrossProfit != .625 || report.Summary.Estimate.CoveredRequests != 2 ||
+		report.Wallets[0].RequestCount != 5 || report.Wallets[0].Deviation != nil || report.Summary.Revenue != 15 {
+		t.Fatalf("tests must affect covered cost once without customer activity: %+v", report)
+	}
 }
 
 // Reproduce an edit immediately after midnight, before the scheduler archives
@@ -245,13 +267,18 @@ func testBusinessMonitorPendingSettlement(t *testing.T, ctx context.Context, s *
 	if snapshot.PendingDay != date || snapshot.Finalized || len(snapshot.Wallets) != 1 || snapshot.Wallets[0].RequestCount != 2 || snapshot.Summary.Revenue != 5 || snapshot.Summary.ExpectedCost == nil || *snapshot.Summary.ExpectedCost != 3.5 {
 		t.Fatalf("missing provisional data or wrong wallet: %+v", snapshot)
 	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_test_costs VALUES ($1,3,2,1,2,0.375)`, date); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SetCreditOverride(ctx, key, date, businessAmount(150), " confirmed "); err != nil {
 		t.Fatal(err)
 	}
 	check := func(r *BusinessMonitorReport, finalized bool) {
 		t.Helper()
 		if r.Finalized != finalized || (r.PendingDay == date) == finalized || len(r.Daily) != 1 ||
-			r.Summary.Revenue != 5 || len(r.Wallets) != 1 || r.Wallets[0].Credits != 150 ||
+			r.Summary.Revenue != 5 || len(r.Wallets) != 1 || r.Wallets[0].Credits != 150 || r.Summary.TestCosts.Runs != 2 ||
+			r.Summary.ExpectedCost == nil || *r.Summary.ExpectedCost != 3.875 || *r.Summary.GrossProfit != 1.125 ||
+			r.Summary.Deviation == nil || *r.Summary.Deviation != 146.125 ||
 			r.Wallets[0].CreditNote != "confirmed" || r.Summary.BalanceCost == nil || *r.Summary.BalanceCost != 150 {
 			t.Fatalf("report after edit finalized=%t: %+v", finalized, r)
 		}
@@ -285,7 +312,8 @@ func testBusinessMonitorPendingSettlement(t *testing.T, ctx context.Context, s *
 		t.Fatal(err)
 	}
 	syncSnapshot(0)
-	if r := read(); r.Summary.Revenue != 5 || !r.Finalized || r.Wallets[0].CreditOverride != nil || r.Wallets[0].CreditNote != "" || r.Wallets[0].Credits != 0 {
+	if r := read(); r.Summary.Revenue != 5 || !r.Finalized || r.Wallets[0].CreditOverride != nil || r.Wallets[0].CreditNote != "" || r.Wallets[0].Credits != 0 ||
+		r.Summary.TestCosts.EstimatedCost != .375 || *r.Summary.Estimate.Cost != 3.875 || *r.Summary.Deviation != -3.875 {
 		t.Fatalf("clearing a saved adjustment changed the wrong values: %+v", r)
 	}
 }

@@ -79,6 +79,7 @@ type AccountTestDebugResult struct {
 	Attempts          []AccountTestDebugAttempt `json:"attempts,omitempty"`
 	FailoverAttempted bool                      `json:"failover_attempted"`
 	FailoverSucceeded bool                      `json:"failover_succeeded"`
+	upstreamTestCost  *float64
 }
 
 func isOpenAICompatibleGroupPlatform(platform string) bool {
@@ -855,8 +856,10 @@ func (s *AccountTestService) TestAccountDebug(c *gin.Context, accountID int64, m
 	requestedModel := strings.TrimSpace(modelID)
 	accountName := ""
 	endpointHint := ""
+	var testedAccount *Account
 	if s.accountRepo != nil {
 		if account, accountErr := s.accountRepo.GetByID(c.Request.Context(), accountID); accountErr == nil && account != nil {
+			testedAccount = account
 			accountName = account.Name
 			endpointHint = accountTestEndpointHint(account, requestedModel)
 		}
@@ -873,6 +876,7 @@ func (s *AccountTestService) TestAccountDebug(c *gin.Context, accountID int64, m
 		c.Writer = originalWriter
 	}()
 
+	pricingAt := time.Now()
 	err := s.TestAccountConnection(c, accountID, modelID, prompt, AccountTestModeDefault)
 	content, raw, resolvedModel, timing, usage := capture.Result(prompt)
 	errorMsg, endpoint, statusCode := capture.Metadata()
@@ -891,12 +895,7 @@ func (s *AccountTestService) TestAccountDebug(c *gin.Context, accountID int64, m
 
 	billing := AccountTestDebugBilling{CostSource: "unavailable"}
 	if err == nil && s.billingService != nil && resolvedModel != "" {
-		breakdown, billingErr := s.billingService.CalculateCost(resolvedModel, UsageTokens{
-			InputTokens:         usage.PromptTokens,
-			OutputTokens:        usage.CompletionTokens,
-			CacheReadTokens:     usage.CachedTokens,
-			CacheCreationTokens: usage.CacheCreationTokens,
-		}, 1)
+		breakdown, billingErr := s.billingService.CalculateCost(resolvedModel, usage.billingTokens(testedAccount), 1)
 		if billingErr == nil && breakdown != nil {
 			billing.USD = breakdown.ActualCost
 			billing.CostSource = "catalog"
@@ -917,6 +916,9 @@ func (s *AccountTestService) TestAccountDebug(c *gin.Context, accountID int64, m
 		Billing:        billing,
 		Error:          errorMsg,
 		Success:        err == nil,
+	}
+	if result.Success && testedAccount != nil && testedAccount.ID == accountID {
+		result.upstreamTestCost = estimatedModelTestCost(s.billingService, testedAccount, resolvedModel, usage, pricingAt)
 	}
 	result.Attempts = []AccountTestDebugAttempt{accountTestAttemptFromResult(result)}
 	return result, nil

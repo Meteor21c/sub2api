@@ -127,6 +127,21 @@ func TestUsageLogFromService_IncludesServiceTierForUserAndAdmin(t *testing.T) {
 	require.InDelta(t, 1.5, *adminDTO.AccountRateMultiplier, 1e-12)
 }
 
+func TestUsageLogFromService_OnlyPublishesAppliedReviewPrice(t *testing.T) {
+	t.Parallel()
+	tier, response := "review-sol-v1", "gpt-6.1-sol"
+	l := &service.UsageLog{Model: "codex-auto-review", RequestedModel: "codex-auto-review", UpstreamResponseModel: &response}
+	require.Nil(t, UsageLogFromService(l).PricingModel)
+	l.BillingTier = &tier
+	userJSON, err := json.Marshal(UsageLogFromService(l))
+	require.NoError(t, err)
+	require.Contains(t, string(userJSON), `"pricing_model":"gpt-6.1-sol"`)
+	require.NotContains(t, string(userJSON), "upstream_response_model")
+	require.NotContains(t, string(userJSON), tier)
+	l.RequestedModel = "user-alias"
+	require.Nil(t, UsageLogFromService(l).PricingModel)
+}
+
 func TestUsageLogFromService_UsesRequestedModelAndKeepsUpstreamAdminOnly(t *testing.T) {
 	t.Parallel()
 

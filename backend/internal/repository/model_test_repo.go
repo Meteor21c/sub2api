@@ -166,8 +166,13 @@ func (r *modelTestRepository) EnqueueDue(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var locked bool
-	if err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(725201)`).Scan(&locked); err != nil || !locked {
+	// Claim ticks every 2s, including every 30s scheduler tick. A try-lock
+	// silently lost consecutive ticks when workers were polling an empty queue.
+	// Wait briefly in FIFO order, then re-check due plans under the same lock.
+	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout='2s'`); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(725201)`); err != nil {
 		return err
 	}
 	var count int
@@ -474,11 +479,24 @@ func (r *modelTestRepository) Finish(ctx context.Context, worker string, j *serv
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, `UPDATE model_test_jobs SET status=$3,verdict=$4,answer=$5,content=$6,
+	// Only the winning worker can finish this job. The same atomic statement
+	// records its cost exactly once, even after a lost acknowledgement.
+	_, err = r.db.ExecContext(ctx, `WITH finished AS (
+	 UPDATE model_test_jobs SET status=$3,verdict=$4,answer=$5,content=$6,
 	 error_code=$7,total_ms=$8,input_tokens=$9,output_tokens=$10,completed_at=NOW(),lease_expires_at=NULL,
 	 upstream_account_id=$11,upstream_account_name=$12,upstream_attempts=$13::jsonb
-	 WHERE id=$1 AND worker_id=$2 AND status='running' AND deleted_at IS NULL AND expires_at>NOW()`, j.ID, worker, j.Status, j.Verdict, j.Answer, j.Content,
-		j.ErrorCode, j.TotalMs, j.InputTokens, j.OutputTokens, j.UpstreamAccountID, j.UpstreamAccountName, string(raw))
+	 WHERE id=$1 AND worker_id=$2 AND status='running' AND deleted_at IS NULL AND expires_at>NOW()
+	 RETURNING completed_at,upstream_account_id,manual,source,status
+	 )
+	 INSERT INTO business_monitor_test_costs AS daily(day,account_id,runs,manual_runs,priced_runs,estimated_cost)
+	 SELECT (completed_at AT TIME ZONE 'Asia/Shanghai')::date,upstream_account_id,1,manual::int,
+	        ($14::numeric IS NOT NULL)::int,COALESCE($14::numeric,0)
+	 FROM finished WHERE source='scheduled' AND status='succeeded' AND upstream_account_id>0
+	 ON CONFLICT(day,account_id) DO UPDATE SET runs=daily.runs+1,
+	   manual_runs=daily.manual_runs+EXCLUDED.manual_runs,
+	   priced_runs=daily.priced_runs+EXCLUDED.priced_runs,
+	   estimated_cost=daily.estimated_cost+EXCLUDED.estimated_cost`, j.ID, worker, j.Status, j.Verdict, j.Answer, j.Content,
+		j.ErrorCode, j.TotalMs, j.InputTokens, j.OutputTokens, j.UpstreamAccountID, j.UpstreamAccountName, string(raw), j.UpstreamTestCost)
 	return err
 }
 

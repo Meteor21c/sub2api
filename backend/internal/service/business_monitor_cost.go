@@ -23,7 +23,18 @@ func businessAddComplete(a, b *float64) *float64 {
 }
 
 func businessOnlyExcludedMedia(w *BusinessMonitorWallet) bool {
-	return w.ExcludedMediaRequests > 0 && w.ExcludedMediaRequests == w.RequestCount
+	return w.TestCosts.Runs == 0 && w.ExcludedMediaRequests > 0 && w.ExcludedMediaRequests == w.RequestCount
+}
+
+// Called only when assembling a new daily wallet. Archived credit edits and
+// period summaries must never add an already included expense a second time.
+func businessApplyTestCosts(w *BusinessMonitorWallet, c BusinessMonitorTestCosts) {
+	w.TestCosts.add(c)
+	if c.PricedRuns < c.Runs {
+		w.ExpectedCost = nil
+		return
+	}
+	w.ExpectedCost = businessAddComplete(w.ExpectedCost, businessAmount(c.EstimatedCost))
 }
 
 func businessApplyProbeCost(w *BusinessMonitorWallet, a businessAccount, usage BusinessMonitorCostBasis) {
@@ -103,6 +114,7 @@ func businessRepairCost(saved *BusinessMonitorWallet, recalculated *BusinessMoni
 		saved.ExpectedCost = recalculated.ExpectedCost
 		saved.SubscriptionExpectedCost = recalculated.SubscriptionExpectedCost
 		saved.CostBasis = recalculated.CostBasis
+		saved.TestCosts = recalculated.TestCosts
 		saved.RateStatus = recalculated.RateStatus
 		saved.ExcludedMediaRevenue = recalculated.ExcludedMediaRevenue
 		saved.ExcludedMediaSubscriptionUsage = recalculated.ExcludedMediaSubscriptionUsage
