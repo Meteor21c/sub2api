@@ -2,7 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
-import i18n, { initI18n } from './i18n'
+import i18n, { getLocale, initI18n, loadLocaleMessages } from './i18n'
 import { useAppStore } from '@/stores/app'
 import { updateFavicon } from '@/utils/branding'
 import { isIOSDevice } from '@/utils/device'
@@ -50,10 +50,15 @@ async function bootstrap() {
   }
   updateFavicon(appStore.siteLogo)
 
-  await initI18n()
-
-  app.use(router)
+  // Fetch translations and the matched route in parallel. A redirect (such as
+  // /login to the admin dashboard) may need more messages than the original URL.
+  const initialMessages = initI18n(window.location.pathname)
+  router.beforeResolve(async (to) => {
+    await initialMessages
+    await loadLocaleMessages(getLocale(), to.path)
+  })
   app.use(i18n)
+  app.use(router)
 
   // 等待路由器完成初始导航后再挂载，避免竞态条件导致的空白渲染
   await router.isReady()

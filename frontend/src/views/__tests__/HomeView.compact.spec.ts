@@ -122,13 +122,13 @@ describe('HomeView compact mode', () => {
     expect(compactDestination(mountHome({ compact_home_enabled: true }))).toBe('/dashboard')
   })
 
-  it('links administrators to the admin dashboard', () => {
+  it('links administrators to their dashboard without restoring the router session twice', () => {
     authStore.isAuthenticated = true
     authStore.isAdmin = true
 
     const wrapper = mountHome({ compact_home_enabled: true })
     expect(compactDestination(wrapper)).toBe('/admin/dashboard')
-    expect(authStore.checkAuth).toHaveBeenCalledOnce()
+    expect(authStore.checkAuth).not.toHaveBeenCalled()
     expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
   })
 

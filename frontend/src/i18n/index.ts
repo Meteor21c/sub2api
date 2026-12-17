@@ -12,6 +12,14 @@ const localeLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages 
   zh: () => import('./locales/zh')
 }
 
+// Only these entry pages are independent of admin.*. Some authenticated user
+// components (e.g. usage filters and role badges) also use that namespace.
+const siteEntryPaths = new Set(['/', '/home', '/login', '/register', '/forgot-password', '/reset-password'])
+const siteLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
+  en: () => import('./locales/en/site'),
+  zh: () => import('./locales/zh/site')
+}
+
 function isLocaleCode(value: string): value is LocaleCode {
   return value === 'en' || value === 'zh'
 }
@@ -40,22 +48,23 @@ export const i18n = createI18n({
   warnHtmlMessage: false
 })
 
-const loadedLocales = new Set<LocaleCode>()
+const loadedLocales = new Map<LocaleCode, 'site' | 'full'>()
 
-export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
-  if (loadedLocales.has(locale)) {
-    return
-  }
+export async function loadLocaleMessages(locale: LocaleCode, path = ''): Promise<void> {
+  const siteOnly = siteEntryPaths.has(path)
+  const loaded = loadedLocales.get(locale)
+  if (loaded === 'full' || (loaded === 'site' && siteOnly)) return
 
-  const loader = localeLoaders[locale]
-  const module = await loader()
+  const module = await (siteOnly ? siteLoaders : localeLoaders)[locale]()
+  // A slower public navigation must never replace a completed full load.
+  if (siteOnly && loadedLocales.get(locale) === 'full') return
   i18n.global.setLocaleMessage(locale, module.default)
-  loadedLocales.add(locale)
+  loadedLocales.set(locale, siteOnly ? 'site' : 'full')
 }
 
-export async function initI18n(): Promise<void> {
+export async function initI18n(path = ''): Promise<void> {
   const current = getLocale()
-  await loadLocaleMessages(current)
+  await loadLocaleMessages(current, path)
   document.documentElement.setAttribute('lang', current)
 }
 

@@ -345,6 +345,55 @@ describe('useAuthStore', () => {
   // --- refreshUser ---
 
   describe('refreshUser', () => {
+    it('shares the boot request once with dashboard mount and always refreshes on demand', async () => {
+      localStorage.setItem('auth_token', 'restored')
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 56 } })
+      const store = useAuthStore()
+      store.checkAuth()
+      const result = await store.refreshUser({ reuseStartup: true })
+      expect(result.balance).toBe(56)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 87 } })
+      await store.refreshUser()
+      expect(store.user?.balance).toBe(87)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+    })
+
+    it('never reuses an old profile after later navigation or a payment refresh', async () => {
+      localStorage.setItem('auth_token', 'restored')
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      mockGetCurrentUser.mockResolvedValue({ data: fakeUser })
+      const store = useAuthStore()
+      store.checkAuth()
+      await vi.advanceTimersByTimeAsync(5001)
+      await store.refreshUser({ reuseStartup: true })
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+
+      store.checkAuth()
+      await store.refreshUser()
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(4)
+    })
+
+    it.each(['response', '401'])('ignores an old session %s after a new login', async outcome => {
+      let resolve!: (value: unknown) => void
+      let reject!: (reason: unknown) => void
+      mockGetCurrentUser.mockReturnValueOnce(new Promise((yes, no) => { resolve = yes; reject = no }))
+      const store = useAuthStore()
+      localStorage.setItem('auth_token', 'restored')
+      localStorage.setItem('auth_user', JSON.stringify(fakeUser))
+      store.checkAuth()
+      const pending = store.refreshUser({ reuseStartup: true })
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, user: fakeAdminUser })
+      await store.login({ email: fakeAdminUser.email, password: 'example' })
+      if (outcome === 'response') resolve({ data: fakeUser })
+      else reject({ status: 401 })
+      await expect(pending).rejects.toBeDefined()
+      expect(store.user?.id).toBe(fakeAdminUser.id)
+      expect(localStorage.getItem('auth_token')).toBe(fakeAuthResponse.access_token)
+      expect(JSON.parse(localStorage.getItem('auth_user')!).id).toBe(fakeAdminUser.id)
+    })
+
     it('刷新用户数据并更新 localStorage', async () => {
       mockLogin.mockResolvedValue(fakeAuthResponse)
       const store = useAuthStore()

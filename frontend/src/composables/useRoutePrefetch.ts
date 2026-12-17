@@ -130,6 +130,13 @@ export function useRoutePrefetch(router?: Router) {
   const triggerPrefetch = (route: RouteLocationNormalized): void => {
     cancelPendingPrefetch()
 
+    // Idle CPU time need not mean idle bandwidth. Do not race live dashboard
+    // requests with speculative account/usage downloads on metered or slow links.
+    const connection = (navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string }
+    }).connection
+    if (connection?.saveData || ['slow-2g', '2g', '3g'].includes(connection?.effectiveType ?? '')) return
+
     const prefetchPaths = getPrefetchPaths(route)
     if (prefetchPaths.length === 0) return
 

@@ -120,10 +120,9 @@ export default defineConfig(({ mode }) => {
               return 'vendor-vue'
             }
 
-            // UI 工具库（较大，单独分离）
-            if (id.includes('/@vueuse/') || id.includes('/xlsx/')) {
-              return 'vendor-ui'
-            }
+            // 导出表格才需要 xlsx。不要和首屏可用的工具库打进同一个包。
+            if (id.includes('/xlsx/')) return 'vendor-spreadsheet'
+            if (id.includes('/@vueuse/')) return 'vendor-ui'
 
             // 图表库
             if (id.includes('/chart.js/') || id.includes('/vue-chartjs/')) {
@@ -146,8 +145,9 @@ export default defineConfig(({ mode }) => {
               return 'vendor-airwallex'
             }
 
-            // 其他小型第三方库合并
-            return 'vendor-misc'
+            // Keep the HTTP client cacheable without pulling in page-only modules
+            // (QR codes, drag and drop, Markdown, etc.) on every visit.
+            if (id.includes('/axios/')) return 'vendor-misc'
           }
 
           // 应用代码：按入口点自动分包，不手动干预

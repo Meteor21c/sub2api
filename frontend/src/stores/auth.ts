@@ -83,6 +83,9 @@ export const useAuthStore = defineStore('auth', () => {
   const tokenExpiresAt = ref<number | null>(null) // 过期时间戳（毫秒）
   const runMode = ref<'standard' | 'simple'>('standard')
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
+  // A direct dashboard visit and the router can otherwise issue two /auth/me
+  // reads. Only the first page mount may join the restore, never a manual refresh.
+  let restoredUser: { token: string; started: number; request: Promise<User> } | null = null
   let refreshIntervalId: ReturnType<typeof setInterval> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
 
@@ -121,7 +124,10 @@ export const useAuthStore = defineStore('auth', () => {
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
 
         // Immediately refresh user data from backend (async, don't block)
-        refreshUser().catch((error) => {
+        const request = refreshUser()
+        restoredUser = { token: savedToken, started: Date.now(), request }
+        request.catch((error) => {
+          if (restoredUser?.request === request) restoredUser = null
           console.error('Failed to refresh user on init:', error)
         })
 
@@ -298,6 +304,7 @@ export const useAuthStore = defineStore('auth', () => {
    */
   function setAuthFromResponse(response: AuthResponse): void {
     // Store token and user
+    restoredUser = null
     token.value = response.access_token
 
     // Store refresh token if present
@@ -389,7 +396,7 @@ export const useAuthStore = defineStore('auth', () => {
       clearPendingAuthSession()
       return userData
     } catch (error) {
-      clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
+      if (token.value === newToken) clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       throw error
     }
   }
@@ -432,13 +439,21 @@ export const useAuthStore = defineStore('auth', () => {
    * @returns Promise resolving to the updated user
    * @throws Error if not authenticated or request fails
    */
-  async function refreshUser(): Promise<User> {
-    if (!token.value) {
+  async function refreshUser(options?: { reuseStartup?: boolean }): Promise<User> {
+    const currentToken = token.value
+    if (!currentToken) {
       throw new Error('Not authenticated')
+    }
+
+    const restored = restoredUser
+    restoredUser = null
+    if (options?.reuseStartup && restored?.token === currentToken && Date.now() - restored.started < 5000) {
+      return restored.request
     }
 
     try {
       const response = await authAPI.getCurrentUser()
+      if (currentToken !== token.value) throw new Error('Session changed during user refresh')
       if (response.data.run_mode) {
         runMode.value = response.data.run_mode
       }
@@ -451,7 +466,7 @@ export const useAuthStore = defineStore('auth', () => {
       return userData
     } catch (error) {
       // If refresh fails with 401, clear auth state
-      if ((error as { status?: number }).status === 401) {
+      if (currentToken === token.value && (error as { status?: number }).status === 401) {
         clearAuth({ preservePendingAuthSession: pendingAuthSession.value !== null })
       }
       throw error
@@ -468,6 +483,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Stop token refresh
     stopTokenRefresh()
 
+    restoredUser = null
     token.value = null
     refreshTokenValue.value = null
     tokenExpiresAt.value = null

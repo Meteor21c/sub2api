@@ -112,6 +112,27 @@ describe('useRoutePrefetch', () => {
   })
 
   describe('triggerPrefetch', () => {
+    it.each([
+      { saveData: true, effectiveType: '4g' },
+      { saveData: false, effectiveType: '3g' },
+      { saveData: false, effectiveType: '2g' },
+      { saveData: false, effectiveType: 'slow-2g' },
+    ])('skips speculative downloads for %o', connection => {
+      const idle = vi.fn()
+      const previous = window.requestIdleCallback
+      const descriptor = Object.getOwnPropertyDescriptor(navigator, 'connection')
+      try {
+        Object.defineProperty(navigator, 'connection', { configurable: true, value: connection })
+        window.requestIdleCallback = idle
+        useRoutePrefetch(mockRouter).triggerPrefetch(createMockRoute('/admin/dashboard'))
+        expect(idle).not.toHaveBeenCalled()
+      } finally {
+        window.requestIdleCallback = previous
+        if (descriptor) Object.defineProperty(navigator, 'connection', descriptor)
+        else Reflect.deleteProperty(navigator, 'connection')
+      }
+    })
+
     it('应该在浏览器空闲时触发预加载', async () => {
       const { triggerPrefetch, prefetchedRoutes } = useRoutePrefetch(mockRouter)
       const route = createMockRoute('/admin/dashboard')
