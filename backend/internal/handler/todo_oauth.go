@@ -24,7 +24,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -63,13 +62,13 @@ type todoKeys interface {
 }
 type TodoOAuth struct {
 	redirect string
-	cache    *redis.Client
+	cache    service.TodoOAuthCache
 	keys     todoKeys
 	user     func(context.Context, int64) (*service.User, error)
 	models   func(context.Context, *service.Group) ([]string, error)
 }
 
-func NewTodoOAuth(redirect string, cache *redis.Client, h *Handlers, keys *service.APIKeyService) *TodoOAuth {
+func NewTodoOAuth(redirect string, cache service.TodoOAuthCache, h *Handlers, keys *service.APIKeyService) *TodoOAuth {
 	if !ValidTodoCallback(redirect) || cache == nil || keys == nil || h == nil || h.Auth == nil || h.Gateway == nil {
 		return nil
 	}
@@ -258,7 +257,7 @@ func (h *TodoOAuth) Decide(c *gin.Context) {
 		}
 		code := todoRandom()
 		raw, _ := json.Marshal(todoCode{Grant: grant, Challenge: req.Challenge, Redirect: h.redirect})
-		if err = h.cache.Set(ctx, todoCacheKey("code", code), raw, todoCodeTTL).Err(); err != nil {
+		if err = h.cache.Save(ctx, todoCacheKey("code", code), raw, todoCodeTTL); err != nil {
 			response.Error(c, 503, "Authorization temporarily unavailable")
 			return
 		}
@@ -282,7 +281,7 @@ func (h *TodoOAuth) Token(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	var auth todoCode
-	raw, err := h.cache.GetDel(ctx, todoCacheKey("code", code)).Bytes()
+	raw, err := h.cache.Consume(ctx, todoCacheKey("code", code))
 	if err != nil || json.Unmarshal(raw, &auth) != nil || auth.Redirect != h.redirect || subtle.ConstantTimeCompare([]byte(auth.Challenge), []byte(todoDigest(verifier))) != 1 {
 		todoFailure(c)
 		return
@@ -315,7 +314,7 @@ func (h *TodoOAuth) Token(c *gin.Context) {
 	}
 	token := "mtodo_" + todoRandom()
 	saved, _ := json.Marshal(g)
-	if err = h.cache.Set(ctx, todoCacheKey("grant", token), saved, todoTTL).Err(); err != nil {
+	if err = h.cache.Save(ctx, todoCacheKey("grant", token), saved, todoTTL); err != nil {
 		c.JSON(503, gin.H{"error": "temporarily_unavailable"})
 		return
 	}
@@ -327,11 +326,11 @@ func (h *TodoOAuth) lookup(ctx context.Context, token string) (todoGrant, *servi
 	if !strings.HasPrefix(token, "mtodo_") || !todoProof.MatchString(strings.TrimPrefix(token, "mtodo_")) {
 		return g, nil, errTodoGrant
 	}
-	raw, err := h.cache.Get(ctx, todoCacheKey("grant", token)).Bytes()
-	if err != nil && !errors.Is(err, redis.Nil) {
+	raw, err := h.cache.Read(ctx, todoCacheKey("grant", token))
+	if err != nil {
 		return g, nil, err
 	}
-	if err != nil || json.Unmarshal(raw, &g) != nil || g.KeyID <= 0 || g.Create {
+	if json.Unmarshal(raw, &g) != nil || g.KeyID <= 0 || g.Create {
 		return g, nil, errTodoGrant
 	}
 	u, err := h.user(ctx, g.UID)
@@ -376,7 +375,7 @@ func (h *TodoOAuth) Revoke(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2048)
 	token := c.PostForm("token")
 	if strings.HasPrefix(token, "mtodo_") && todoProof.MatchString(strings.TrimPrefix(token, "mtodo_")) {
-		if h.cache.Del(c.Request.Context(), todoCacheKey("grant", token)).Err() != nil {
+		if h.cache.Revoke(c.Request.Context(), todoCacheKey("grant", token)) != nil {
 			c.JSON(503, gin.H{"error": "temporarily_unavailable"})
 			return
 		}

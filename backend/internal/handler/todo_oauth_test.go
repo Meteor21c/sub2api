@@ -17,9 +17,9 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -71,9 +71,7 @@ type todoFixture struct {
 
 func todoSetup(t *testing.T) *todoFixture {
 	t.Helper()
-	mr := miniredis.RunT(t)
-	cache := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	t.Cleanup(func() { _ = cache.Close() })
+	cache, mr := testutil.NewTodoOAuthCache(t)
 	uid, gid, other := int64(7), int64(5), int64(6)
 	user := &service.User{ID: uid, TokenVersion: 13}
 	k := &todoTestKeys{

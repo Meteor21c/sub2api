@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -134,7 +135,7 @@ func registerRoutes(
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
-	if todo := handler.NewTodoOAuth(os.Getenv("METEOR_TODO_REDIRECT_URI"), redisClient, h, apiKeyService); todo != nil {
+	if todo := handler.NewTodoOAuth(os.Getenv("METEOR_TODO_REDIRECT_URI"), repository.NewTodoOAuthCache(redisClient), h, apiKeyService); todo != nil {
 		routes.RegisterTodoOAuth(v1, todo, redisClient, jwtAuth, auditLog, settingService, panelRateLimiter)
 		apiKeyAuth = middleware2.WithTodoGrants(apiKeyAuth, todo.Resolve)
 	}

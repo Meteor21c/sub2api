@@ -19,3 +19,12 @@ func NewRedisGatewayCache(t *testing.T) service.GatewayCache {
 
 	return repository.NewGatewayCache(redisClient)
 }
+
+// NewTodoOAuthCache keeps the production single-use exchange in handler tests.
+func NewTodoOAuthCache(t *testing.T) (service.TodoOAuthCache, *miniredis.Miniredis) {
+	t.Helper()
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	return repository.NewTodoOAuthCache(client), server
+}
