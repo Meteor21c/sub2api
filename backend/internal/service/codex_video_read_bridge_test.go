@@ -1434,9 +1434,10 @@ func TestCodexVideoReadBridgeRound2Regressions(t *testing.T) {
 		require.NotNil(t, usageRepo.lastLog.AccountStatsCost)
 		prioStats := *usageRepo.lastLog.AccountStatsCost
 
-		// Reference single-turn flex cost:
+		// Match the confirmed flex tier on the second turn. A request for flex
+		// without a corresponding upstream observation is billed as standard.
 		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-			Result:  &OpenAIForwardResult{RequestID: "r_flex", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierFlex, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
+			Result:  &OpenAIForwardResult{RequestID: "r_flex", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4", ServiceTier: &tierFlex, UpstreamResponseServiceTier: tierFlex, Usage: OpenAIUsage{InputTokens: 1000, OutputTokens: 500}},
 			APIKey:  apiKey,
 			User:    user,
 			Account: account,
@@ -1479,6 +1480,24 @@ func TestCodexVideoReadBridgeRound2Regressions(t *testing.T) {
 		}))
 		stdCost := usageRepo.lastLog.TotalCost
 		require.Less(t, stdCost, prioCost)
+		require.Less(t, flexCost, stdCost)
+
+		// An aggregate flex response must not grant a discount to a turn
+		// whose own upstream response did not confirm that tier.
+		require.NoError(t, svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{
+				RequestID: "r_unconfirmed_flex", Model: "gpt-5.4", BillingModel: "gpt-5.4", UpstreamModel: "gpt-5.4",
+				ServiceTier: &tierFlex, UpstreamResponseServiceTier: tierFlex,
+				Usage: OpenAIUsage{InputTokens: 2000, OutputTokens: 1000},
+				TurnUsages: []OpenAIUsage{
+					{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: tierFlex, ObservedServiceTier: tierFlex},
+					{InputTokens: 1000, OutputTokens: 500, RequestedServiceTier: tierFlex},
+				},
+			},
+			APIKey: apiKey, User: user, Account: account,
+		}))
+		require.InDelta(t, flexCost+stdCost, usageRepo.lastLog.TotalCost, 1e-9)
+		require.InDelta(t, flexCost+stdCost, usageRepo.lastLog.ActualCost, 1e-9)
 
 		// Turn 1 priority + Turn 2 standard (empty Requested/Observed with HasTurnServiceTier=true)
 		// must NOT inherit result.ServiceTier ("priority") on Turn 2.
