@@ -290,10 +290,13 @@ type businessAccount struct {
 	Key        string
 	RateStatus string
 	ProbeRate  *float64
+	Deleted    bool
 }
 
-func (s *BusinessMonitorService) accountCatalog(ctx context.Context) (map[int64]businessAccount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,COALESCE(credentials->>'base_url',''),COALESCE(extra->'upstream_billing_probe'->>'status','unknown'),COALESCE(extra->'upstream_billing_probe'->>'fresh_until',''),COALESCE(extra->'upstream_billing_probe'->'data','{}'::jsonb) FROM accounts WHERE deleted_at IS NULL`)
+func (s *BusinessMonitorService) accountCatalog(ctx context.Context, day, until time.Time) (map[int64]businessAccount, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,name,COALESCE(credentials->>'base_url',''),COALESCE(extra->'upstream_billing_probe'->>'status','unknown'),COALESCE(extra->'upstream_billing_probe'->>'fresh_until',''),COALESCE(extra->'upstream_billing_probe'->'data','{}'::jsonb),
+		deleted_at,COALESCE(extra->'upstream_billing_probe'->>'received_at','')
+		FROM accounts WHERE deleted_at IS NULL OR deleted_at >= $1`, day)
 	if err != nil {
 		return nil, err
 	}
@@ -301,23 +304,36 @@ func (s *BusinessMonitorService) accountCatalog(ctx context.Context) (map[int64]
 	result := map[int64]businessAccount{}
 	for rows.Next() {
 		var a businessAccount
-		var base, fresh string
+		var base, fresh, received string
+		var deleted sql.NullTime
 		var probeJSON []byte
-		if err := rows.Scan(&a.ID, &a.Name, &base, &a.RateStatus, &fresh, &probeJSON); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &base, &a.RateStatus, &fresh, &probeJSON, &deleted, &received); err != nil {
 			return nil, err
 		}
 		a.Key = s.walletKey(base)
 		if a.Key == "" {
 			a.Key = fmt.Sprintf("unmapped:account:%d", a.ID)
 		}
+		a.Deleted = deleted.Valid
+		asOf := time.Now()
+		if a.Deleted && a.RateStatus == "ok" {
+			// A soft-deleted channel still owns its earlier usage. Accept only
+			// its own same-day probe that was valid at removal, never a new
+			// channel's multiplier or an expired snapshot from another day.
+			asOf = deleted.Time
+			probedAt, err := time.Parse(time.RFC3339Nano, received)
+			if err != nil || probedAt.Before(day) || probedAt.After(asOf) || !asOf.Before(until) {
+				a.RateStatus = "stale"
+			}
+		}
 		if a.RateStatus == "ok" {
 			deadline, parseErr := time.Parse(time.RFC3339Nano, fresh)
-			if parseErr != nil || time.Now().After(deadline) {
+			if parseErr != nil || asOf.After(deadline) {
 				a.RateStatus = "stale"
 			}
 			var data map[string]any
 			if a.RateStatus == "ok" && json.Unmarshal(probeJSON, &data) == nil {
-				if rate, ok := upstreamBillingRateAt(data, time.Now()); ok {
+				if rate, ok := upstreamBillingRateAt(data, asOf); ok {
 					a.ProbeRate = &rate
 				}
 			}

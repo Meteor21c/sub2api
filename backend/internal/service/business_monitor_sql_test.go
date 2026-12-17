@@ -134,8 +134,11 @@ INSERT INTO accounts(id,name,credentials,extra) VALUES(1,'test supplier','{"base
 	if _, err := db.ExecContext(ctx, `UPDATE accounts SET extra=jsonb_set(extra,'{upstream_billing_probe,status}','"ok"'::jsonb) WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
-	yesterday := businessDay(time.Now()).AddDate(0, 0, -1)
-	if _, err := db.ExecContext(ctx, `INSERT INTO usage_logs(account_id,actual_cost,billing_type,account_stats_cost,total_cost,account_rate_multiplier,created_at) VALUES(1,2,0,10,10,1,$1)`, yesterday); err != nil {
+	t.Run("midnight credit adjustment and channel replacement", func(t *testing.T) {
+		testBusinessMonitorPendingSettlement(t, ctx, s, db)
+	})
+	legacyDay := businessDay(time.Now()).AddDate(0, 0, -2)
+	if _, err := db.ExecContext(ctx, `INSERT INTO usage_logs(account_id,actual_cost,billing_type,account_stats_cost,total_cost,account_rate_multiplier,created_at) VALUES(1,2,0,10,10,1,$1)`, legacyDay); err != nil {
 		t.Fatal(err)
 	}
 	legacy := BusinessMonitorWallet{Key: "https://supplier.example.test", Revenue: 2, RequestCount: 1, ExpectedCost: businessTestFloat(10), GrossProfit: businessTestFloat(-8)}
@@ -143,13 +146,13 @@ INSERT INTO accounts(id,name,credentials,extra) VALUES(1,'test supplier','{"base
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_daily(day,wallet_key,payload) VALUES($1,$2,$3)`, yesterday.Format("2006-01-02"), legacy.Key, string(payload)); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_daily(day,wallet_key,payload) VALUES($1,$2,$3)`, legacyDay.Format("2006-01-02"), legacy.Key, string(payload)); err != nil {
 		t.Fatal(err)
 	}
 	if repaired, err := s.repairLegacyCostDay(ctx); err != nil || !repaired {
 		t.Fatalf("legacy repair: %v %v", repaired, err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT payload FROM business_monitor_daily WHERE day=$1 AND wallet_key=$2`, yesterday.Format("2006-01-02"), legacy.Key).Scan(&payload); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT payload FROM business_monitor_daily WHERE day=$1 AND wallet_key=$2`, legacyDay.Format("2006-01-02"), legacy.Key).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(payload, &legacy); err != nil {
@@ -193,5 +196,96 @@ INSERT INTO accounts(id,name,credentials,extra) VALUES(1,'test supplier','{"base
 	e := report.Summary.Estimate
 	if e.Cost == nil || *e.Cost != 3 || e.GrossProfit == nil || *e.GrossProfit != 1 || e.Revenue != 4 || e.UncoveredRevenue != 11 || e.UncoveredRequests != 3 {
 		t.Fatalf("mixed-wallet overview lost covered usage or included unknown profit: %+v", e)
+	}
+}
+
+// Reproduce an edit immediately after midnight, before the scheduler archives
+// yesterday. Reading a provisional report must not create an archive or fetch
+// the balance endpoint (the mock endpoint is failing throughout this test).
+func testBusinessMonitorPendingSettlement(t *testing.T, ctx context.Context, s *BusinessMonitorService, db *sql.DB) {
+	t.Helper()
+	day := businessDay(time.Now()).AddDate(0, 0, -1)
+	date := day.Format("2006-01-02")
+	key := "https://supplier.example.test"
+	read := func() *BusinessMonitorReport {
+		t.Helper()
+		r, err := s.Report(ctx, "day", date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := read(); r.PendingDay != "" || len(r.Daily) != 0 || r.Finalized {
+		t.Fatalf("invented an empty day before coverage: %+v", r)
+	}
+	removed := day.Add(18 * time.Hour)
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(id,name,credentials,extra,deleted_at)
+		SELECT i,'retired','{"base_url":"https://supplier.example.test"}',
+		jsonb_build_object('upstream_billing_probe',jsonb_build_object('status','ok','received_at',$1::text,
+			'fresh_until',CASE WHEN i=3 THEN $2::text ELSE $1::text END,
+			'data',jsonb_build_object('billing_scope','token','resolved_rate_multiplier',0.10,'peak_rate_enabled',false))),$3
+		FROM generate_series(3,4) i`, removed.Add(-time.Minute).Format(time.RFC3339Nano), removed.Add(time.Minute).Format(time.RFC3339Nano), removed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := s.accountCatalog(ctx, day, day.AddDate(0, 0, 1))
+	if err != nil || catalog[3].ProbeRate == nil || *catalog[3].ProbeRate != .10 || catalog[4].ProbeRate != nil || catalog[4].RateStatus != "stale" {
+		t.Fatalf("incorrect historical probe validity: %+v err=%v", catalog, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO usage_logs(account_id,actual_cost,billing_type,total_cost,created_at)
+		VALUES(1,2,0,10,$1),(3,3,0,20,$1)`, day.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_samples(wallet_key,base_url,name,balance,status,observed_at)
+		SELECT $1,$1,'Test',100,'ready',t FROM generate_series($2::timestamptz,$3::timestamptz,interval '10 minutes') AS t`,
+		key, day, day.AddDate(0, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := read()
+	if snapshot.PendingDay != date || snapshot.Finalized || len(snapshot.Wallets) != 1 || snapshot.Wallets[0].RequestCount != 2 || snapshot.Summary.Revenue != 5 || snapshot.Summary.ExpectedCost == nil || *snapshot.Summary.ExpectedCost != 3.5 {
+		t.Fatalf("missing provisional data or wrong wallet: %+v", snapshot)
+	}
+	if err := s.SetCreditOverride(ctx, key, date, businessAmount(150), " confirmed "); err != nil {
+		t.Fatal(err)
+	}
+	check := func(r *BusinessMonitorReport, finalized bool) {
+		t.Helper()
+		if r.Finalized != finalized || (r.PendingDay == date) == finalized || len(r.Daily) != 1 ||
+			r.Summary.Revenue != 5 || len(r.Wallets) != 1 || r.Wallets[0].Credits != 150 ||
+			r.Wallets[0].CreditNote != "confirmed" || r.Summary.BalanceCost == nil || *r.Summary.BalanceCost != 150 {
+			t.Fatalf("report after edit finalized=%t: %+v", finalized, r)
+		}
+	}
+	check(read(), false)
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM business_monitor_daily WHERE day=$1`, date).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("reading a pending day wrote an archive: %d %v", n, err)
+	}
+	// Simulate a write between aggregation and the scheduler's commit.
+	syncSnapshot := func(want float64) {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := businessLockDay(ctx, tx, date); err != nil {
+			t.Fatal(err)
+		}
+		if err := businessSyncDayCredits(ctx, tx, date, snapshot.Wallets); err != nil || snapshot.Wallets[0].Credits != want {
+			t.Fatalf("stale day-end snapshot: %+v err=%v", snapshot.Wallets, err)
+		}
+	}
+	syncSnapshot(150)
+	if err := s.saveDay(ctx, day); err != nil {
+		t.Fatal(err)
+	}
+	check(read(), true)
+	if err := s.SetCreditOverride(ctx, key, date, nil, "ignored"); err != nil {
+		t.Fatal(err)
+	}
+	syncSnapshot(0)
+	if r := read(); r.Summary.Revenue != 5 || !r.Finalized || r.Wallets[0].CreditOverride != nil || r.Wallets[0].CreditNote != "" || r.Wallets[0].Credits != 0 {
+		t.Fatalf("clearing a saved adjustment changed the wrong values: %+v", r)
 	}
 }

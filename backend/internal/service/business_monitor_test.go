@@ -145,9 +145,12 @@ func TestBusinessMonitorHistoricalCreditCorrectionPreservesSavedRevenue(t *testi
 	w := BusinessMonitorWallet{Key: key, Revenue: 123, ExpectedCost: businessTestFloat(100), SubscriptionExpectedCost: businessTestFloat(0), GrossProfit: businessTestFloat(23), CostVersion: businessCostVersion, BalanceStart: businessTestFloat(200), BalanceEnd: businessTestFloat(105), BalanceComplete: true, InferredCredits: 10, Credits: 10, Partial: true, AccountIDs: []int64{1}, Messages: []string{}}
 	payload, _ := json.Marshal(w)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT EXISTS(SELECT 1 FROM business_monitor_samples WHERE wallet_key=$1 UNION ALL SELECT 1 FROM business_monitor_daily WHERE wallet_key=$1)`)).WithArgs(key).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectBegin()
+	mock.ExpectExec("SELECT pg_advisory_xact_lock").WithArgs(date).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("INSERT INTO business_monitor_credit_overrides").WithArgs(key, date, 10.0, "").WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery("SELECT payload FROM business_monitor_daily").WithArgs(date, key).WillReturnRows(sqlmock.NewRows([]string{"payload"}).AddRow(payload))
 	mock.ExpectExec("UPDATE business_monitor_daily SET payload").WithArgs(date, key, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 	if err = s.SetCreditOverride(context.Background(), key, date, businessTestFloat(10), ""); err != nil {
 		t.Fatal(err)
 	}

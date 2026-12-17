@@ -49,6 +49,7 @@ export interface BusinessWallet {
   tolerance: number | null
   status: string
   messages: string[]
+  start_sample_at?: string | null
   last_sample_at: string | null
   rate_status: string
 }
@@ -89,6 +90,7 @@ export interface BusinessReport {
   end: string
   as_of: string
   finalized: boolean
+  pending_day?: string
   coverage_start: string | null
   summary: BusinessSummary
   wallets: BusinessWallet[]

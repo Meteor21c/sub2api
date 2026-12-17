@@ -35,24 +35,33 @@ func (s *BusinessMonitorService) SetCreditOverride(ctx context.Context, walletKe
 	if !exists {
 		return errors.New("unknown wallet")
 	}
+	if amount != nil && (math.IsNaN(*amount) || math.IsInf(*amount, 0) || math.Abs(*amount) > 1000000000) {
+		return errors.New("invalid credit amount")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := businessLockDay(ctx, tx, date); err != nil {
+		return err
+	}
+	note = strings.TrimSpace(note)
 	if amount == nil {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM business_monitor_credit_overrides WHERE wallet_key=$1 AND day=$2`, key, date)
+		_, err = tx.ExecContext(ctx, `DELETE FROM business_monitor_credit_overrides WHERE wallet_key=$1 AND day=$2`, key, date)
 	} else {
-		if math.IsNaN(*amount) || math.IsInf(*amount, 0) || math.Abs(*amount) > 1000000000 {
-			return errors.New("invalid credit amount")
-		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO business_monitor_credit_overrides(wallet_key,day,amount,note) VALUES($1,$2,$3,$4) ON CONFLICT(wallet_key,day) DO UPDATE SET amount=EXCLUDED.amount,note=EXCLUDED.note,updated_at=NOW()`, key, date, *amount, strings.TrimSpace(note))
+		_, err = tx.ExecContext(ctx, `INSERT INTO business_monitor_credit_overrides(wallet_key,day,amount,note) VALUES($1,$2,$3,$4) ON CONFLICT(wallet_key,day) DO UPDATE SET amount=EXCLUDED.amount,note=EXCLUDED.note,updated_at=NOW()`, key, date, *amount, note)
 	}
 	if err != nil {
 		return err
 	}
-	// Correct the saved wallet without re-reading expiring raw usage logs.
-	// This preserves historical daily revenue after the raw-log retention ends.
+	// Preserve the original revenue, usage and balance evidence. Before the
+	// first archive exists, saveDay will pick up the committed adjustment.
 	if day.Before(businessDay(time.Now())) {
 		var payload []byte
-		err := s.db.QueryRowContext(ctx, `SELECT payload FROM business_monitor_daily WHERE day=$1 AND wallet_key=$2`, date, key).Scan(&payload)
+		err := tx.QueryRowContext(ctx, `SELECT payload FROM business_monitor_daily WHERE day=$1 AND wallet_key=$2 FOR UPDATE`, date, key).Scan(&payload)
 		if err == sql.ErrNoRows {
-			return nil
+			return tx.Commit()
 		}
 		if err != nil {
 			return err
@@ -61,44 +70,94 @@ func (s *BusinessMonitorService) SetCreditOverride(ctx context.Context, walletKe
 		if err = json.Unmarshal(payload, &w); err != nil {
 			return err
 		}
-		w.CreditOverride = amount
-		w.Credits = w.InferredCredits
-		w.CreditNote = strings.TrimSpace(note)
-		if amount != nil {
-			w.Credits = *amount
-		}
-		w.BalanceCost = nil
-		w.ObservedProfit = nil
-		w.Deviation = nil
-		w.Status = ""
-		w.Partial = !w.BalanceComplete
-		messages := []string{}
-		for _, m := range w.Messages {
-			if !strings.Contains(m, "含自动推测") && !strings.Contains(m, "估算毛利为负") && !strings.Contains(m, "成本待确认") && !strings.Contains(m, "含订阅套餐") && !strings.Contains(m, "待确认绘图/视频") && !strings.Contains(m, "钱包余额含已排除") {
-				messages = append(messages, m)
-			}
-		}
-		w.Messages = messages
-		if w.CostVersion == 2 && w.ExpectedCost != nil {
-			w.CostVersion = businessCostVersion
-		}
-		if w.CostVersion < businessCostVersion {
-			businessInvalidateLegacyCost(&w)
-		} else {
-			businessFinalizeWallet(&w)
-		}
+		businessApplyCreditOverride(&w, amount, note)
 		updated, err := json.Marshal(w)
 		if err != nil {
 			return err
 		}
-		_, err = s.db.ExecContext(ctx, `UPDATE business_monitor_daily SET payload=$3,computed_at=NOW() WHERE day=$1 AND wallet_key=$2`, date, key, string(updated))
+		if _, err = tx.ExecContext(ctx, `UPDATE business_monitor_daily SET payload=$3,computed_at=NOW() WHERE day=$1 AND wallet_key=$2`, date, key, string(updated)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Serialize only the final writes for the same Shanghai date. The relatively
+// expensive usage aggregation and balance reads run outside this lock.
+func businessLockDay(ctx context.Context, tx *sql.Tx, date string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(24720261, $1::date - DATE '2000-01-01')`, date)
+	return err
+}
+
+func businessApplyCreditOverride(w *BusinessMonitorWallet, amount *float64, note string) {
+	w.CreditOverride = amount
+	w.Credits = w.InferredCredits
+	w.CreditNote = ""
+	if amount != nil {
+		w.Credits = *amount
+		w.CreditNote = note
+	}
+	w.BalanceCost = nil
+	w.ObservedProfit = nil
+	w.Deviation = nil
+	w.Status = ""
+	w.Partial = !w.BalanceComplete
+	messages := []string{}
+	for _, m := range w.Messages {
+		if !strings.Contains(m, "含自动推测") && !strings.Contains(m, "估算毛利为负") && !strings.Contains(m, "成本待确认") && !strings.Contains(m, "含订阅套餐") && !strings.Contains(m, "待确认绘图/视频") && !strings.Contains(m, "钱包余额含已排除") {
+			messages = append(messages, m)
+		}
+	}
+	w.Messages = messages
+	if w.CostVersion == 2 && w.ExpectedCost != nil {
+		w.CostVersion = businessCostVersion
+	}
+	if w.CostVersion < businessCostVersion {
+		businessInvalidateLegacyCost(w)
+	} else {
+		businessFinalizeWallet(w)
+	}
+}
+
+// An edit (including clearing an override) may commit between buildDay and
+// saveDay. Re-read the authoritative adjustments under the same date lock.
+func businessSyncDayCredits(ctx context.Context, tx *sql.Tx, date string, wallets []BusinessMonitorWallet) error {
+	rows, err := tx.QueryContext(ctx, `SELECT wallet_key,amount,note FROM business_monitor_credit_overrides WHERE day=$1`, date)
+	if err != nil {
 		return err
+	}
+	defer func() { _ = rows.Close() }()
+	type adjustment struct {
+		amount float64
+		note   string
+	}
+	byKey := make(map[string]adjustment)
+	for rows.Next() {
+		var key string
+		var item adjustment
+		if err := rows.Scan(&key, &item.amount, &item.note); err != nil {
+			return err
+		}
+		byKey[key] = item
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range wallets {
+		w := &wallets[i]
+		if item, ok := byKey[w.Key]; ok {
+			if w.CreditOverride == nil || *w.CreditOverride != item.amount || w.CreditNote != item.note {
+				businessApplyCreditOverride(w, &item.amount, item.note)
+			}
+		} else if w.CreditOverride != nil {
+			businessApplyCreditOverride(w, nil, "")
+		}
 	}
 	return nil
 }
 
 func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.Time) ([]BusinessMonitorWallet, error) {
-	catalog, err := s.accountCatalog(ctx)
+	catalog, err := s.accountCatalog(ctx, day, until)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +237,13 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 		}
 		if !foundAccount {
 			w.AccountIDs = append(w.AccountIDs, accountID)
+			if a.Deleted {
+				message := fmt.Sprintf("%s（#%d）已移除，当日用量仍归入原钱包", a.Name, a.ID)
+				if a.ProbeRate != nil {
+					message += "，成本按移除时有效的探测倍率估算"
+				}
+				w.Messages = append(w.Messages, message)
+			}
 		}
 		w.Revenue += revenue
 		w.SubscriptionUsage += subscription
@@ -215,6 +281,9 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 	}
 	// Include inactive channels belonging to a sampled wallet for transparency.
 	for _, a := range catalog {
+		if a.Deleted {
+			continue
+		}
 		if w, ok := wallets[a.Key]; ok {
 			found := false
 			for _, id := range w.AccountIDs {
@@ -335,6 +404,13 @@ func (s *BusinessMonitorService) saveDay(ctx context.Context, day time.Time) err
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	date := day.Format("2006-01-02")
+	if err := businessLockDay(ctx, tx, date); err != nil {
+		return err
+	}
+	if err := businessSyncDayCredits(ctx, tx, date, wallets); err != nil {
+		return err
+	}
 	for _, w := range wallets {
 		payload, err := json.Marshal(w)
 		if err != nil {
@@ -445,6 +521,22 @@ func (s *BusinessMonitorService) Report(ctx context.Context, period, date string
 	_ = rows.Close()
 	if err != nil {
 		return nil, err
+	}
+	// The scheduler deliberately waits after midnight for in-flight usage.
+	// Keep yesterday visible during that window without publishing a premature
+	// archive or fabricating historical zeroes before raw coverage began.
+	yesterday := today.AddDate(0, 0, -1)
+	previous := yesterday.Format("2006-01-02")
+	if _, archived := byDay[previous]; !archived && !yesterday.Before(start) && yesterday.Before(end) && earliest.Valid && earliest.Time.Before(today) {
+		wallets, err := s.buildDay(ctx, yesterday, today)
+		if err != nil {
+			return nil, err
+		}
+		if len(wallets) > 0 {
+			byDay[previous] = wallets
+			report.PendingDay = previous
+			report.Finalized = false
+		}
 	}
 	if !today.Before(start) && today.Before(end) {
 		wallets, err := s.buildDay(ctx, today, now)

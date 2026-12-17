@@ -112,6 +112,7 @@ type BusinessMonitorReport struct {
 	End           time.Time                   `json:"end"`
 	AsOf          time.Time                   `json:"as_of"`
 	Finalized     bool                        `json:"finalized"`
+	PendingDay    string                      `json:"pending_day,omitempty"`
 	CoverageStart *time.Time                  `json:"coverage_start"`
 	Summary       BusinessMonitorSummary      `json:"summary"`
 	Wallets       []BusinessMonitorWallet     `json:"wallets"`
