@@ -319,6 +319,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/oauth/todo/authorize',
+    name: 'TodoAuthorize',
+    component: () => import('@/views/auth/TodoAuthorizeView.vue'),
+    meta: { requiresAuth: true, title: '授权流星日程' }
+  },
+  {
     path: '/oauth/magent/authorize',
     name: 'MagentAuthorize',
     component: () => import('@/views/auth/MagentAuthorizeView.vue'),

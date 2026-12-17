@@ -140,6 +140,12 @@ export default defineConfig(({ mode }) => {
               return 'vendor-stripe'
             }
 
+            // 保护登录与授权页。支付 SDK 在导入时会访问收银台域名，
+            // 与 Stripe 一样，仅在支付页动态导入时加载。
+            if (id.includes('/@airwallex/components-sdk/')) {
+              return 'vendor-airwallex'
+            }
+
             // 其他小型第三方库合并
             return 'vendor-misc'
           }
