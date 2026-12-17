@@ -57,6 +57,91 @@ type anthropicCompatStreamFailure struct {
 	message string
 }
 
+func isAnthropicSSEError(eventName, payload string) bool {
+	if eventName == "error" {
+		return true
+	}
+	if !strings.Contains(payload, `"error"`) {
+		return false
+	}
+	kind := gjson.Get(payload, "type").String()
+	return kind == "error" || (kind == "" && gjson.Get(payload, "error").IsObject())
+}
+
+func anthropicSSEData(line string, eventName *string) (string, bool) {
+	if name, ok := extractOpenAISSEEventLine(line); ok {
+		*eventName = name
+	}
+	if strings.TrimSpace(line) == "" {
+		*eventName = ""
+	}
+	return extractOpenAISSEDataLine(line)
+}
+
+func decodeAnthropicSSEEvent(eventName, payload string, event *apicompat.AnthropicStreamEvent) error {
+	if isAnthropicSSEError(eventName, payload) {
+		event.Type = "error"
+		return nil
+	}
+	return json.Unmarshal(streamEventBytes(payload), event)
+}
+
+// A proxy account failure may be retried within the group. Structured request,
+// policy and permission denials must be returned to the client.
+func anthropicSSEFailover(rawData string) *UpstreamFailoverError {
+	kind := strings.ToLower(strings.TrimSpace(gjson.Get(rawData, "error.type").String()))
+	switch strings.ToLower(strings.TrimSpace(gjson.Get(rawData, "error.code").String())) {
+	case "content_filter", "content_policy_violation", "moderation_blocked", "policy_violation", "permission_denied", "permission_error", "safety":
+		return &UpstreamFailoverError{StatusCode: http.StatusForbidden, ResponseBody: []byte(rawData), NextAccountAction: NextAccountStop}
+	case "context_length_exceeded", "invalid_request", "invalid_request_error":
+		return &UpstreamFailoverError{StatusCode: http.StatusBadRequest, ResponseBody: []byte(rawData), NextAccountAction: NextAccountStop}
+	}
+	status := http.StatusBadGateway
+	action := NextAccountStop
+	switch kind {
+	case "overloaded_error":
+		status, action = 529, NextAccountRetry
+	case "rate_limit_error":
+		status, action = http.StatusTooManyRequests, NextAccountRetry
+	case "authentication_error":
+		status, action = http.StatusUnauthorized, NextAccountRetry
+	case "api_error", "service_unavailable", "internal_server_error", "server_error":
+		action = NextAccountRetry
+	case "upstream_error":
+		message := strings.TrimSpace(strings.ToLower(gjson.Get(rawData, "error.message").String()))
+		if message == "upstream access forbidden" || message == "upstream access forbidden, please contact administrator" {
+			status, action = http.StatusForbidden, NextAccountRetry
+		}
+	case "permission_error", "permission_denied", "content_filter", "content_policy_violation", "moderation_blocked", "policy_violation", "safety":
+		status = http.StatusForbidden
+	case "invalid_request_error", "context_length_exceeded":
+		status = http.StatusBadRequest
+	case "request_too_large":
+		status = http.StatusRequestEntityTooLarge
+	}
+	return &UpstreamFailoverError{StatusCode: status, ResponseBody: []byte(rawData), NextAccountAction: action}
+}
+
+func anthropicCompatEarlyFailover(err error, outputStarted bool) *UpstreamFailoverError {
+	var eventErr *sseStreamErrorEventError
+	if outputStarted || !errors.As(err, &eventErr) {
+		return nil
+	}
+	failure := anthropicSSEFailover(eventErr.RawData)
+	if !failure.ShouldRetryNextAccount() {
+		return nil
+	}
+	return failure
+}
+
+func anthropicEmptyStreamFailover() *UpstreamFailoverError {
+	return &UpstreamFailoverError{
+		StatusCode:        http.StatusBadGateway,
+		ResponseBody:      []byte(`{"type":"error","error":{"type":"upstream_error","message":"Upstream stream ended before producing a response"}}`),
+		NextAccountAction: NextAccountRetry,
+	}
+}
+
 // newAnthropicCompatStream 启动上游行泵；调用方 defer stop()。
 func newAnthropicCompatStream(cfg *config.Config, c *gin.Context, resp *http.Response, logPrefix, requestID string) *anthropicCompatStream {
 	scanner := bufio.NewScanner(resp.Body)

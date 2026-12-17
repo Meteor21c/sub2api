@@ -993,7 +993,7 @@ func TestOpenAIResponses_RejectsUnownedHTTPContinuation(t *testing.T) {
 	require.Contains(t, w.Body.String(), "previous_response_id is not available for this user")
 }
 
-func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousResponseReuse(t *testing.T) {
+func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceIdentifiesOriginalToolCall(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	w := httptest.NewRecorder()
@@ -1018,8 +1018,8 @@ func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousRes
 	h.Responses(c)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Contains(t, w.Body.String(), "Responses WebSocket v2")
-	require.NotContains(t, w.Body.String(), "reuse previous_response_id")
+	require.Contains(t, w.Body.String(), "Use the call_id from the matching function_call")
+	require.NotContains(t, w.Body.String(), "Responses WebSocket v2")
 }
 
 func TestOpenAIResponsesWebSocket_SetsClientTransportWSWhenUpgradeValid(t *testing.T) {
@@ -2215,6 +2215,9 @@ type openAIResponsesWSUsageLogCase struct {
 	secondTurnCloseExpected bool
 	// midFrameCloseExpected：midPayload 被拒（连接被 1008 关闭），帧不到达上游。
 	midFrameCloseExpected bool
+	// boundPreviousResponseIDs seeds tenant-owned previous_response_id entries
+	// without binding an OpenAI sticky account (for cross-platform WS tests).
+	boundPreviousResponseIDs []string
 }
 
 type openAIResponsesWSUsageLogResult struct {
@@ -3414,6 +3417,9 @@ func runOpenAIResponsesWebSocketUsageLogCase(t *testing.T, tc openAIResponsesWSU
 	}
 	if tc.group != nil {
 		apiKey.Group = tc.group
+	}
+	for _, prevID := range tc.boundPreviousResponseIDs {
+		require.NoError(t, gatewaySvc.BindOpenAIHTTPResponseOwner(context.Background(), groupID, prevID, apiKey.User.ID, apiKey.ID))
 	}
 	router := gin.New()
 	router.Use(func(c *gin.Context) {

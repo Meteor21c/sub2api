@@ -136,6 +136,8 @@ type ChannelMonitorV2Health struct {
 type ChannelMonitorV2HealthThresholds struct {
 	// MinimumSample is required before scoring request/latency/cache signals.
 	MinimumSample int64 `json:"minimum_sample"`
+	// CardMinimumSample is independent of the detailed diagnostics threshold.
+	CardMinimumSample int64 `json:"card_minimum_sample"`
 	// WarningErrorRate / CriticalErrorRate map to discrete bands for legacy UI.
 	WarningErrorRate  float64 `json:"warning_error_rate"`
 	CriticalErrorRate float64 `json:"critical_error_rate"`
@@ -244,13 +246,15 @@ type ChannelMonitorV2ModelRow struct {
 }
 
 type ChannelMonitorV2MatrixRow struct {
-	Platform  string                       `json:"platform"`
-	GroupID   *int64                       `json:"group_id,omitempty"`
-	GroupName string                       `json:"group_name,omitempty"`
-	Model     string                       `json:"model,omitempty"`
-	Metrics   ChannelMonitorV2Metric       `json:"metrics"`
-	Health    ChannelMonitorV2Health       `json:"health"`
-	Buckets   []ChannelMonitorV2TrendPoint `json:"buckets"`
+	// Populated only for active groups. Never expose the base rate in the matrix.
+	ActiveGroup *Group                       `json:"-"`
+	Platform    string                       `json:"platform"`
+	GroupID     *int64                       `json:"group_id,omitempty"`
+	GroupName   string                       `json:"group_name,omitempty"`
+	Model       string                       `json:"model,omitempty"`
+	Metrics     ChannelMonitorV2Metric       `json:"metrics"`
+	Health      ChannelMonitorV2Health       `json:"health"`
+	Buckets     []ChannelMonitorV2TrendPoint `json:"buckets"`
 }
 
 type ChannelMonitorV2Matrix struct {
@@ -795,6 +799,7 @@ var DefaultChannelMonitorV2IgnoredErrorCategories = []string{
 func DefaultChannelMonitorV2HealthThresholds() ChannelMonitorV2HealthThresholds {
 	return ChannelMonitorV2HealthThresholds{
 		MinimumSample:     50,
+		CardMinimumSample: 5,
 		WarningErrorRate:  0.05,
 		CriticalErrorRate: 0.20,
 		TargetTTFTMs:      3000,
@@ -812,6 +817,10 @@ func DefaultChannelMonitorV2HealthThresholds() ChannelMonitorV2HealthThresholds 
 
 func NormalizeChannelMonitorV2HealthThresholds(in ChannelMonitorV2HealthThresholds) ChannelMonitorV2HealthThresholds {
 	def := DefaultChannelMonitorV2HealthThresholds()
+	if in.CardMinimumSample <= 0 {
+		in.CardMinimumSample = def.CardMinimumSample
+	}
+	in.CardMinimumSample = min(in.CardMinimumSample, 10000)
 	if in.MinimumSample <= 0 {
 		in.MinimumSample = def.MinimumSample
 	}

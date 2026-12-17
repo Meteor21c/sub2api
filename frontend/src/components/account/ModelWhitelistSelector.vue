@@ -10,11 +10,23 @@
           <span
             v-for="model in modelValue"
             :key="model"
-            class="inline-flex items-center justify-between gap-1 rounded bg-gray-100 px-2 py-1 text-xs text-gray-700 dark:bg-dark-600 dark:text-gray-300"
+            :class="[
+              'inline-flex items-center justify-between gap-1 rounded px-2 py-1 text-xs',
+              isModelUnpriced(model)
+                ? 'border border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-600 dark:bg-amber-950/60 dark:text-amber-200'
+                : 'bg-gray-100 text-gray-700 dark:bg-dark-600 dark:text-gray-300'
+            ]"
           >
-            <span class="flex items-center gap-1 truncate">
+            <span class="flex min-w-0 items-center gap-1 truncate">
               <ModelIcon :model="model" size="14px" />
               <span class="truncate">{{ model }}</span>
+              <span
+                v-if="isModelUnpriced(model)"
+                data-testid="unpriced-chip-badge"
+                class="shrink-0 rounded bg-amber-200 px-1 py-0.2 text-[10px] font-medium text-amber-900 dark:bg-amber-800 dark:text-amber-100"
+              >
+                {{ t('admin.accounts.unpricedModelBadge') }}
+              </span>
             </span>
             <button
               type="button"
@@ -142,6 +154,15 @@
         </button>
       </div>
     </div>
+
+    <UnpricedModelsWarning
+      :models="modelValue"
+      :model-mappings="modelMappings"
+      :group-ids="groupIds"
+      :platform="normalizedPlatforms[0] || ''"
+      class="mb-3"
+      @update:unpriced-models="onUnpricedModelsUpdate"
+    />
   </div>
 </template>
 
@@ -154,6 +175,7 @@ import type { SyncUpstreamPreviewParams } from '@/api/admin/accounts'
 import { useClipboard } from '@/composables/useClipboard'
 import ModelIcon from '@/components/common/ModelIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
+import UnpricedModelsWarning from '@/components/account/UnpricedModelsWarning.vue'
 import { allModels, getModelsByPlatform } from '@/composables/useModelWhitelist'
 import { supportsUpstreamModelSync } from '@/constants/platformCatalog'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -163,6 +185,7 @@ const { t } = useI18n()
 const props = withDefaults(defineProps<{
   modelValue: string[]
   modelMappings?: { from: string; to: string }[]
+  groupIds?: number[]
   platform?: string
   platforms?: string[]
   accountId?: number
@@ -189,7 +212,14 @@ const searchQuery = ref('')
 const customModel = ref('')
 const isComposing = ref(false)
 const isSyncingUpstream = ref(false)
+const unpricedModelSet = ref<Set<string>>(new Set())
 let upstreamSyncVersion = 0
+
+const onUnpricedModelsUpdate = (models: string[]) => {
+  unpricedModelSet.value = new Set(models.map((m) => m.trim().toLowerCase()))
+}
+
+const isModelUnpriced = (model: string) => unpricedModelSet.value.has(model.trim().toLowerCase())
 
 watch(
   () => props.accountId,

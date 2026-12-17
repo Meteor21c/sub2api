@@ -102,7 +102,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 
 		// ── 2. 验证 Key 存在 ─────────────────────────────────────────
 
-		apiKey, err := apiKeyService.GetByKey(c.Request.Context(), apiKeyString)
+		apiKey, err := resolveGatewayKey(c.Request.Context(), apiKeyService, apiKeyString)
 		if err != nil {
 			if errors.Is(err, service.ErrAPIKeyNotFound) {
 				recordInvalidAuthFailure(c, apiKeyService)
@@ -179,8 +179,13 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
+		videoRead := isVideoRead(c.Request.Method, c.Request.URL.Path)
+		if videoRead && (apiKey.Status == service.StatusAPIKeyExpired || apiKey.IsExpired()) {
+			AbortWithError(c, 403, "API_KEY_EXPIRED", "API key 已过期")
+			return
+		}
 		skipBilling := c.Request.URL.Path == "/v1/usage" ||
-			billingInfoRequest ||
+			billingInfoRequest || videoRead ||
 			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
 			isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
@@ -482,4 +487,11 @@ func abortIfAPIKeyLookupClientGone(c *gin.Context, err error) bool {
 	}
 	logger.FromContext(ctx).Warn("api key lookup failed", zap.Error(err))
 	return false
+}
+
+// Pricing and task reads do not admit new paid work. Lookups still require
+// the original key's identity and task ownership in the video handler.
+func isVideoRead(method, path string) bool {
+	return method == http.MethodGet &&
+		(strings.HasPrefix(path, "/v1/videos/") || strings.HasPrefix(path, "/videos/"))
 }

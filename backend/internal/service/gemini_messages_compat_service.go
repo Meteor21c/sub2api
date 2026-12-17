@@ -1027,6 +1027,12 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	var streamErr error
+	if useUpstreamStream && (!req.Stream || !renderWithAntigravity) {
+		if err := s.prepareGeminiTextStream(ctx, c, resp, account, geminiReq, originalModel, mappedModel, requestID); err != nil {
+			return nil, err
+		}
+	}
 	if req.Stream {
 		var streamRes *geminiStreamResult
 		if renderWithAntigravity {
@@ -1034,9 +1040,10 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		} else {
 			streamRes, err = s.handleStreamingResponse(c, resp, startTime, originalModel)
 		}
-		if err != nil {
+		if err != nil && streamRes == nil {
 			return nil, err
 		}
+		streamErr = err
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
@@ -1091,7 +1098,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
 		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, ""),
-	}, nil
+	}, streamErr
 }
 
 func isGeminiSignatureRelatedError(respBody []byte) bool {
@@ -1566,6 +1573,11 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	clientDisconnect := false
 	streamFinished := false
 
+	if useUpstreamStream && action != "countTokens" {
+		if err := s.prepareGeminiTextStream(ctx, c, resp, account, body, originalModel, mappedModel, requestID); err != nil {
+			return nil, err
+		}
+	}
 	if stream {
 		streamRes, err := s.handleNativeStreamingResponse(c, resp, startTime, isOAuth, account, requestID)
 		if err != nil {
@@ -2232,7 +2244,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithAntigravity(c *
 		}
 	}
 
-	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions)
+	streamRes, err := streamGeminiSSEAsClaude(c, resp, startTime, originalModel, s.cfg, observeLine, geminiVertexResponseOptions, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2328,6 +2340,14 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				break
 			}
 			continue
+		}
+
+		if signal, ok := geminiStreamErrorSignal([]byte(payload)); ok && !isImageGenerationModel(originalModel) {
+			streamErr := writeGeminiCompatStreamError(c, flusher, signal, true)
+			if !usage.hasObservedTokens() {
+				return nil, streamErr
+			}
+			return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, streamErr
 		}
 
 		unwrappedBytes, err := unwrapGeminiResponse([]byte(payload))

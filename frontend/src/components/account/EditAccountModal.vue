@@ -64,6 +64,7 @@
           <GrokBaseUrlPresets
             v-if="account.platform === 'grok'"
             class="mt-2"
+            include-hajimi
             @select="editBaseUrl = $event"
           />
           <CnBaseUrlPresets
@@ -90,6 +91,8 @@
             {{ t('admin.accounts.cnProviders.apiProtocol.responsesFallbackDesc') }}
           </p>
         </div>
+        <HajimiVideoTariffsEditor v-if="isHajimiVideoAccount" v-model="hajimiVideoPrices" />
+
         <!-- OpenCode Zen vs GO -->
         <div v-if="isCNApiKeyAccount && account.platform === 'opencode_go'">
           <label class="input-label">{{ t('admin.accounts.cnProviders.accountMode.title') }}</label>
@@ -389,6 +392,7 @@
               v-show="modelRestrictionMode === 'whitelist'"
               v-model="allowedModels"
               :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
               :platform="account?.platform || 'anthropic'"
               :account-id="account?.id"
               :show-sync-button="account.platform !== 'grok' || !account.id"
@@ -538,6 +542,12 @@
                   + {{ preset.label }}
                 </button>
               </div>
+              <UnpricedModelsWarning
+                :model-mappings="modelMappings"
+                :group-ids="form.group_ids"
+                :platform="account?.platform || 'anthropic'"
+                class="mt-3"
+              />
             </div>
           </template>
         </div>
@@ -986,6 +996,7 @@
             v-show="modelRestrictionMode === 'whitelist'"
             v-model="allowedModels"
             :model-mappings="modelMappings"
+            :group-ids="form.group_ids"
             :platform="account?.platform || 'anthropic'"
             :account-id="account?.id"
             :show-sync-button="account.platform !== 'grok' || !account.id"
@@ -1107,6 +1118,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              :platform="account?.platform || 'anthropic'"
+              class="mt-3"
+            />
           </div>
         </template>
       </div>
@@ -1256,7 +1273,7 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
+            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :group-ids="form.group_ids" :platform="account?.platform || 'anthropic'" :account-id="account?.id" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{
@@ -1368,6 +1385,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              :platform="account?.platform || 'anthropic'"
+              class="mt-3"
+            />
           </div>
         </div>
       </div>
@@ -1478,7 +1501,7 @@
 
           <!-- Whitelist Mode -->
           <div v-if="modelRestrictionMode === 'whitelist'">
-            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" platform="anthropic" />
+            <ModelWhitelistSelector v-model="allowedModels" :model-mappings="modelMappings" :group-ids="form.group_ids" platform="anthropic" />
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.selectedModels', { count: allowedModels.length }) }}
               <span v-if="allowedModels.length === 0 && modelMappings.length === 0">{{ t('admin.accounts.supportsAllModels') }}</span>
@@ -1510,6 +1533,12 @@
                 + {{ preset.label }}
               </button>
             </div>
+            <UnpricedModelsWarning
+              :model-mappings="modelMappings"
+              :group-ids="form.group_ids"
+              platform="anthropic"
+              class="mt-3"
+            />
           </div>
         </div>
 
@@ -1963,8 +1992,8 @@
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
-          <input v-model.number="form.concurrency" type="number" min="1" class="input"
-            @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
+          <input v-model.number="form.concurrency" type="number" min="0" class="input"
+            @input="form.concurrency = Math.max(0, form.concurrency || 0)" />
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
@@ -3620,9 +3649,12 @@ import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
+import UnpricedModelsWarning from '@/components/account/UnpricedModelsWarning.vue'
 import GrokModelDiagnosticsPanel from '@/components/account/GrokModelDiagnosticsPanel.vue'
 import QuotaLimitCard from '@/components/account/QuotaLimitCard.vue'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
+import HajimiVideoTariffsEditor from '@/components/account/HajimiVideoTariffsEditor.vue'
+import { buildHajimiVideoPrices, HAJIMI_VIDEO_PRICES_KEY, isHajimiVideoBaseUrl, readHajimiVideoPrices, type HajimiPriceDraft } from '@/components/account/hajimiVideoTariffs'
 import CnBaseUrlPresets from '@/components/account/CnBaseUrlPresets.vue'
 import {
   applyExplicitCacheUpstreamCredentials,
@@ -3858,6 +3890,10 @@ interface TempUnschedRuleForm {
 const submitting = ref(false)
 const editBaseUrl = ref('https://api.anthropic.com')
 const editApiKey = ref('')
+const hajimiVideoPrices = ref<HajimiPriceDraft>({})
+const isHajimiVideoAccount = computed(() =>
+  props.account?.platform === 'grok' && props.account.type === 'apikey' && isHajimiVideoBaseUrl(editBaseUrl.value)
+)
 
 // ── 国产供应商（Kimi / Zhipu / DeepSeek）account_mode / api_protocol 编辑 ──
 // account_mode 决定额度/余额监控路径，api_protocol 决定转发端点与格式；
@@ -4943,6 +4979,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedScheduling.value = false
   allowOverages.value = false
 	const extra = newAccount.extra as Record<string, unknown> | undefined
+	hajimiVideoPrices.value = readHajimiVideoPrices(extra)
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
@@ -6863,6 +6900,19 @@ const handleSubmit = async () => {
         delete newExtra.upstream_request_id_header
       }
       updatePayload.extra = newExtra
+    }
+
+    if (isHajimiVideoAccount.value) {
+      const prices = buildHajimiVideoPrices(hajimiVideoPrices.value)
+      if (!prices) {
+        appStore.showError(t('admin.accounts.hajimiVideoTariffs.invalid'))
+        return
+      }
+      const previous = buildHajimiVideoPrices(readHajimiVideoPrices(props.account.extra))
+      if (JSON.stringify(prices) !== JSON.stringify(previous)) {
+        const currentExtra = (updatePayload.extra as Record<string, unknown>) || props.account.extra || {}
+        updatePayload.extra = { ...currentExtra, [HAJIMI_VIDEO_PRICES_KEY]: prices }
+      }
     }
 
     if (

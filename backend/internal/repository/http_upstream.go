@@ -119,6 +119,7 @@ type poolSettings struct {
 
 type openAIHTTP2Settings struct {
 	enabled                   bool
+	forceHTTP1AccountID       int64
 	allowProxyFallbackToHTTP1 bool
 	fallbackErrorThreshold    int
 	fallbackWindow            time.Duration
@@ -632,9 +633,9 @@ func (s *httpUpstreamService) getClientEntryWithTLS(proxyURL string, accountID i
 		return nil, fmt.Errorf("build TLS fingerprint transport: %w", err)
 	}
 
-	client := &http.Client{Transport: transport}
-	if s.shouldValidateResolvedIP() {
-		client.CheckRedirect = s.redirectChecker
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: s.redirectChecker,
 	}
 
 	entry := &upstreamClientEntry{
@@ -664,19 +665,22 @@ func (s *httpUpstreamService) shouldValidateResolvedIP() bool {
 	return !s.cfg.Security.URLAllowlist.AllowPrivateHosts
 }
 
-// validateRequestHost 校验请求主机的解析结果不落在回环、私网、链路本地或未指定地址。
-// 是否全局启用由 security.url_allowlist 决定；带 WithHTTPUpstreamPublicHostsOnly 标记的请求无论配置如何都校验。
+// validateRequestHost 校验请求主机：云元数据地址一律拦截；开启 url_allowlist 或带
+// WithHTTPUpstreamPublicHostsOnly 标记的请求进一步拦截回环、私网、CGNAT、链路本地等非公网地址。
 func (s *httpUpstreamService) validateRequestHost(req *http.Request) error {
-	publicHostsOnly := req != nil && service.HTTPUpstreamPublicHostsOnly(req.Context())
-	if !s.shouldValidateResolvedIP() && !publicHostsOnly {
-		return nil
-	}
 	if req == nil || req.URL == nil {
 		return errors.New("request url is nil")
 	}
 	host := strings.TrimSpace(req.URL.Hostname())
 	if host == "" {
 		return errors.New("request host is empty")
+	}
+	if urlvalidator.IsCloudMetadataHost(host) {
+		return fmt.Errorf("host %s is not allowed", host)
+	}
+	publicHostsOnly := service.HTTPUpstreamPublicHostsOnly(req.Context())
+	if !s.shouldValidateResolvedIP() && !publicHostsOnly {
+		return nil
 	}
 	if err := urlvalidator.ValidateResolvedIP(host); err != nil {
 		return err
@@ -733,7 +737,7 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 		return nil, err
 	}
 	// 根据请求 profile（例如 OpenAI）选择协议模式
-	protocolMode := s.resolveProtocolMode(profile, proxyKey, parsedProxy)
+	protocolMode := s.resolveProtocolMode(profile, proxyKey, parsedProxy, accountID)
 	settings := s.resolvePoolSettings(isolation, accountConcurrency)
 	settings = s.applyProfilePoolSettings(settings, profile)
 	// 构建缓存键（根据隔离策略不同）
@@ -787,9 +791,21 @@ func (s *httpUpstreamService) getClientEntry(proxyURL string, accountID int64, a
 		s.mu.Unlock()
 		return nil, fmt.Errorf("build transport: %w", err)
 	}
-	client := &http.Client{Transport: transport}
-	if s.shouldValidateResolvedIP() {
-		client.CheckRedirect = s.redirectChecker
+	if parsedProxy == nil {
+		allowPrivate := !s.shouldValidateResolvedIP()
+		dialer := newUpstreamDialer()
+		strictDial := urlvalidator.SafeDialContext(dialer, false)
+		permissiveDial := urlvalidator.SafeDialContext(dialer, true)
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if !allowPrivate || service.HTTPUpstreamPublicHostsOnly(ctx) {
+				return strictDial(ctx, network, addr)
+			}
+			return permissiveDial(ctx, network, addr)
+		}
+	}
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: s.redirectChecker,
 	}
 	entry := &upstreamClientEntry{
 		client:       client,
@@ -1058,6 +1074,7 @@ func (s *httpUpstreamService) resolveOpenAIHTTP2Settings() openAIHTTP2Settings {
 	}
 	cfg := s.cfg.Gateway.OpenAIHTTP2
 	settings.enabled = cfg.Enabled
+	settings.forceHTTP1AccountID = cfg.ForceHTTP1AccountID
 	settings.allowProxyFallbackToHTTP1 = cfg.AllowProxyFallbackToHTTP1
 	if cfg.FallbackErrorThreshold > 0 {
 		settings.fallbackErrorThreshold = cfg.FallbackErrorThreshold
@@ -1071,7 +1088,7 @@ func (s *httpUpstreamService) resolveOpenAIHTTP2Settings() openAIHTTP2Settings {
 	return settings
 }
 
-func (s *httpUpstreamService) resolveProtocolMode(profile service.HTTPUpstreamProfile, proxyKey string, parsedProxy *url.URL) string {
+func (s *httpUpstreamService) resolveProtocolMode(profile service.HTTPUpstreamProfile, proxyKey string, parsedProxy *url.URL, accountID int64) string {
 	if profile == service.HTTPUpstreamProfileLongStream {
 		return upstreamProtocolModeLongStreamH2
 	}
@@ -1082,7 +1099,7 @@ func (s *httpUpstreamService) resolveProtocolMode(profile service.HTTPUpstreamPr
 		return upstreamProtocolModeDefault
 	}
 	settings := s.resolveOpenAIHTTP2Settings()
-	if !settings.enabled {
+	if !settings.enabled || (settings.forceHTTP1AccountID > 0 && accountID == settings.forceHTTP1AccountID) {
 		return upstreamProtocolModeOpenAIH1
 	}
 	if parsedProxy == nil {
@@ -1396,8 +1413,16 @@ func newUpstreamDialer() *net.Dialer {
 //   - IdleConnTimeout: 空闲连接超时（超时后关闭）
 //   - ResponseHeaderTimeout: 等待响应头超时（不影响流式传输）
 func buildUpstreamTransport(settings poolSettings, proxyURL *url.URL, protocolMode string) (*http.Transport, error) {
+	dialer := newUpstreamDialer()
+	strictDial := urlvalidator.SafeDialContext(dialer, false)
+	permissiveDial := urlvalidator.SafeDialContext(dialer, true)
 	transport := &http.Transport{
-		DialContext:           newUpstreamDialer().DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if service.HTTPUpstreamPublicHostsOnly(ctx) {
+				return strictDial(ctx, network, addr)
+			}
+			return permissiveDial(ctx, network, addr)
+		},
 		TLSHandshakeTimeout:   defaultUpstreamTLSHandshakeTimeout,
 		MaxIdleConns:          settings.maxIdleConns,
 		MaxIdleConnsPerHost:   settings.maxIdleConnsPerHost,

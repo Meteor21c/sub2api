@@ -63,7 +63,7 @@ export default {
   purchase: {
     title: 'Recharge / Subscription',
     description: 'Recharge balance or purchase subscription via the embedded page',
-    rechargeDescription: 'Recharge balance via the embedded page',
+    rechargeDescription: 'Choose an amount and payment method.',
     subscriptionDescription: 'Purchase subscription via the embedded page',
     openInNewTab: 'Open in new tab',
     notEnabledTitle: 'Feature not enabled',
@@ -303,6 +303,7 @@ export default {
     enterAmount: 'Enter amount',
     paymentMethod: 'Payment Method',
     fee: 'Fee',
+    discount: 'Discount',
     actualPay: 'Actual Payment',
     createOrder: 'Confirm Payment',
     methods: {
@@ -367,6 +368,7 @@ export default {
       bonusAmount: 'Bonus',
       bonusIncluded: 'incl. bonus {amount}',
       fee: 'Fee',
+      discount: 'Discount',
       baseAmount: 'Base Amount',
       includedInPayAmount: 'included in paid amount',
       status: 'Status',

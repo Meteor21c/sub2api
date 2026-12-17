@@ -462,6 +462,9 @@ func (r *channelMonitorV2Repository) GetMatrix(ctx context.Context, filter servi
 		if key.groupID > 0 {
 			groupID := key.groupID
 			row.GroupID = &groupID
+			if info, active := groupInfo[groupID]; active {
+				row.ActiveGroup = info.pricing
+			}
 		}
 		bucketKeys := make([]string, 0, len(acc.buckets))
 		for bucket := range acc.buckets {
@@ -638,6 +641,7 @@ func channelMonitorV2RestrictedGroupScopeEmpty(filter service.ChannelMonitorV2Fi
 }
 
 type channelMonitorV2GroupInfo struct {
+	pricing  *service.Group
 	name     string
 	platform string
 }
@@ -664,18 +668,23 @@ func (r *channelMonitorV2Repository) loadChannelMonitorV2GroupInfo(ctx context.C
 	if len(groupIDs) == 0 {
 		return out, nil
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id, COALESCE(name, ''), lower(COALESCE(NULLIF(TRIM(platform), ''), 'unknown')) FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND status = 'active'`, pq.Array(groupIDs))
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, COALESCE(name, ''), lower(COALESCE(NULLIF(TRIM(platform), ''), 'unknown')),
+		       rate_multiplier, subscription_type, peak_rate_enabled, peak_start, peak_end, peak_rate_multiplier, sort_order
+		FROM groups WHERE id = ANY($1) AND deleted_at IS NULL AND status = 'active'`, pq.Array(groupIDs))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id int64
-		var name, platform string
-		if err := rows.Scan(&id, &name, &platform); err != nil {
+		group := &service.Group{}
+		info := channelMonitorV2GroupInfo{pricing: group}
+		if err := rows.Scan(&id, &info.name, &info.platform, &group.RateMultiplier, &group.SubscriptionType,
+			&group.PeakRateEnabled, &group.PeakStart, &group.PeakEnd, &group.PeakRateMultiplier, &group.SortOrder); err != nil {
 			return nil, err
 		}
-		out[id] = channelMonitorV2GroupInfo{name: name, platform: platform}
+		out[id] = info
 	}
 	return out, rows.Err()
 }

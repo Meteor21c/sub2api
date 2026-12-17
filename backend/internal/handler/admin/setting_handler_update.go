@@ -24,6 +24,9 @@ import (
 type UpdateSettingsRequest struct {
 	// 注册设置
 	RegistrationEnabled                 bool                         `json:"registration_enabled"`
+	RegistrationScheduleEnabled         *bool                        `json:"registration_schedule_enabled"`
+	RegistrationScheduleStart           *string                      `json:"registration_schedule_start"`
+	RegistrationScheduleEnd             *string                      `json:"registration_schedule_end"`
 	EmailVerifyEnabled                  bool                         `json:"email_verify_enabled"`
 	RegistrationEmailSuffixWhitelist    []string                     `json:"registration_email_suffix_whitelist"`
 	RegistrationEmailDomainQuotaEnabled *bool                        `json:"registration_email_domain_quota_enabled"` // 非白名单域名限量注册开关（省略=保持现值）
@@ -301,17 +304,18 @@ type UpdateSettingsRequest struct {
 	AccountQuotaNotifyEmails        *[]dto.NotifyEmailEntry `json:"account_quota_notify_emails"`
 
 	// Payment configuration (integrated into settings, full replace)
-	PaymentEnabled                   *bool    `json:"payment_enabled"`
-	PaymentMinAmount                 *float64 `json:"payment_min_amount"`
-	PaymentMaxAmount                 *float64 `json:"payment_max_amount"`
-	PaymentDailyLimit                *float64 `json:"payment_daily_limit"`
-	PaymentOrderTimeoutMin           *int     `json:"payment_order_timeout_minutes"`
-	PaymentMaxPendingOrders          *int     `json:"payment_max_pending_orders"`
-	PaymentEnabledTypes              []string `json:"payment_enabled_types"`
-	PaymentBalanceDisabled           *bool    `json:"payment_balance_disabled"`
-	PaymentBalanceRechargeMultiplier *float64 `json:"payment_balance_recharge_multiplier"`
-	PaymentSubscriptionUSDToCNYRate  *float64 `json:"payment_subscription_usd_to_cny_rate"`
-	PaymentRechargeFeeRate           *float64 `json:"payment_recharge_fee_rate"`
+	PaymentEnabled                   *bool                      `json:"payment_enabled"`
+	PaymentMinAmount                 *float64                   `json:"payment_min_amount"`
+	PaymentMaxAmount                 *float64                   `json:"payment_max_amount"`
+	PaymentDailyLimit                *float64                   `json:"payment_daily_limit"`
+	PaymentOrderTimeoutMin           *int                       `json:"payment_order_timeout_minutes"`
+	PaymentMaxPendingOrders          *int                       `json:"payment_max_pending_orders"`
+	PaymentEnabledTypes              []string                   `json:"payment_enabled_types"`
+	PaymentBalanceDisabled           *bool                      `json:"payment_balance_disabled"`
+	PaymentBalanceRechargeMultiplier *float64                   `json:"payment_balance_recharge_multiplier"`
+	PaymentSubscriptionUSDToCNYRate  *float64                   `json:"payment_subscription_usd_to_cny_rate"`
+	PaymentRechargeFeeRate           *float64                   `json:"payment_recharge_fee_rate"`
+	PaymentRechargeFeeTiers          *[]service.RechargeFeeTier `json:"payment_recharge_fee_tiers"`
 	// nil 表示不更新；空数组表示清空阶梯
 	PaymentRechargeBonusTiers  *[]dto.RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   *string                  `json:"payment_recharge_bonus_mode"`
@@ -528,6 +532,23 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
 		passkeyEnabled = *req.PasskeyEnabled
+	}
+	registrationScheduleEnabled := previousSettings.RegistrationScheduleEnabled
+	if req.RegistrationScheduleEnabled != nil {
+		registrationScheduleEnabled = *req.RegistrationScheduleEnabled
+	}
+	registrationScheduleStart := previousSettings.RegistrationScheduleStart
+	if req.RegistrationScheduleStart != nil {
+		registrationScheduleStart = *req.RegistrationScheduleStart
+	}
+	registrationScheduleEnd := previousSettings.RegistrationScheduleEnd
+	if req.RegistrationScheduleEnd != nil {
+		registrationScheduleEnd = *req.RegistrationScheduleEnd
+	}
+	// Validate even while disabled, so enabling a saved schedule is predictable.
+	if err := service.ValidateRegistrationSchedule(registrationScheduleStart, registrationScheduleEnd); err != nil {
+		response.BadRequest(c, err.Error())
+		return
 	}
 	registrationEmailDomainQuotaEnabled := previousSettings.RegistrationEmailDomainQuotaEnabled
 	if req.RegistrationEmailDomainQuotaEnabled != nil {
@@ -1527,6 +1548,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		AccountSchedulingThresholds: req.AccountSchedulingThresholds,
 
 		RegistrationEnabled:                 req.RegistrationEnabled,
+		RegistrationScheduleEnabled:         registrationScheduleEnabled,
+		RegistrationScheduleStart:           registrationScheduleStart,
+		RegistrationScheduleEnd:             registrationScheduleEnd,
 		EmailVerifyEnabled:                  req.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:    req.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled: registrationEmailDomainQuotaEnabled,
@@ -2132,6 +2156,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			BalanceRechargeMultiplier:     req.PaymentBalanceRechargeMultiplier,
 			SubscriptionUSDToCNYRate:      req.PaymentSubscriptionUSDToCNYRate,
 			RechargeFeeRate:               req.PaymentRechargeFeeRate,
+			RechargeFeeTiers:              req.PaymentRechargeFeeTiers,
 			RechargeBonusTiers:            rechargeBonusTiersFromDTO(req.PaymentRechargeBonusTiers),
 			RechargeBonusMode:             req.PaymentRechargeBonusMode,
 			RechargeBonusNotice:           req.PaymentRechargeBonusNotice,
@@ -2186,12 +2211,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		updatedPaymentCfg, _ = h.paymentConfigService.GetPaymentConfig(c.Request.Context())
 	}
 	if updatedPaymentCfg == nil {
-		updatedPaymentCfg = &service.PaymentConfig{}
+		updatedPaymentCfg = &service.PaymentConfig{
+			RechargeFeeTiers: []service.RechargeFeeTier{},
+		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
 	payload := dto.SystemSettings{
 		RegistrationEnabled:                                    updatedSettings.RegistrationEnabled,
+		RegistrationScheduleEnabled:                            updatedSettings.RegistrationScheduleEnabled,
+		RegistrationScheduleStart:                              updatedSettings.RegistrationScheduleStart,
+		RegistrationScheduleEnd:                                updatedSettings.RegistrationScheduleEnd,
 		EmailVerifyEnabled:                                     updatedSettings.EmailVerifyEnabled,
 		RegistrationEmailSuffixWhitelist:                       updatedSettings.RegistrationEmailSuffixWhitelist,
 		RegistrationEmailDomainQuotaEnabled:                    updatedSettings.RegistrationEmailDomainQuotaEnabled,
@@ -2414,6 +2444,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentBalanceRechargeMultiplier:                       updatedPaymentCfg.BalanceRechargeMultiplier,
 		PaymentSubscriptionUSDToCNYRate:                        updatedPaymentCfg.SubscriptionUSDToCNYRate,
 		PaymentRechargeFeeRate:                                 updatedPaymentCfg.RechargeFeeRate,
+		PaymentRechargeFeeTiers:                                updatedPaymentCfg.RechargeFeeTiers,
 		PaymentRechargeBonusTiers:                              rechargeBonusTiersToDTO(updatedPaymentCfg.RechargeBonusTiers),
 		PaymentRechargeBonusMode:                               rechargeBonusModeToDTO(updatedPaymentCfg.RechargeBonusMode),
 		PaymentRechargeBonusNotice:                             updatedPaymentCfg.RechargeBonusNotice,
@@ -2492,7 +2523,7 @@ func hasPaymentFields(req UpdateSettingsRequest) bool {
 		req.PaymentOrderTimeoutMin != nil || req.PaymentMaxPendingOrders != nil ||
 		req.PaymentEnabledTypes != nil || req.PaymentBalanceDisabled != nil ||
 		req.PaymentBalanceRechargeMultiplier != nil || req.PaymentSubscriptionUSDToCNYRate != nil ||
-		req.PaymentRechargeFeeRate != nil ||
+		req.PaymentRechargeFeeRate != nil || req.PaymentRechargeFeeTiers != nil ||
 		req.PaymentRechargeBonusTiers != nil || req.PaymentRechargeBonusMode != nil || req.PaymentRechargeBonusNotice != nil ||
 		req.PaymentLoadBalanceStrat != nil || req.PaymentProductNamePrefix != nil ||
 		req.PaymentProductNameSuffix != nil || req.PaymentHelpImageURL != nil ||

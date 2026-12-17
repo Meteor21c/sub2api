@@ -26,8 +26,8 @@ export function resolveDocumentTitle(routeTitle: unknown, siteName?: string, tit
 
 export interface RouteTitleOptions {
   /**
-   * 站点计费模式（见 utils/billingMode.ts）。/purchase 的标题与描述随之切换：
-   * 仅充值 → 「充值」，仅订阅 → 「订阅」，缺省/两者都有 → 「充值/订阅」。
+   * 站点计费模式（见 utils/siteBillingMode.ts）。/purchase 的标题与描述随之切换：
+   * 仅充值 → 「余额充值」，仅订阅 → 「订阅」，缺省/两者都有 → 「充值/订阅」。
    */
   billingMode?: SiteBillingMode
 }

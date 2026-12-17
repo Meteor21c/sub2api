@@ -17,8 +17,7 @@ import (
 
 // ---------------------------------------------------------------------------
 // Gemini 原生路径带内信号契约：
-//   - 上游 2xx 里的 finishReason / promptFeedback.blockReason / 错误信封 / 空流只登记 ops，
-//     wire 状态与客户端字节原样不变，用量照常从 usageMetadata 提取（计费不受影响）；
+//   - 前置故障或空流在未发送下游响应时可以换号；已发送的响应保持原样，用量照常提取；
 //   - 内容策略类不归因上游账号、不计入 SLA；错误信封与空流按上游失败归因并计入 SLA。
 // ---------------------------------------------------------------------------
 
@@ -210,22 +209,17 @@ func TestGeminiForwardNative_EmptyStreamMarksUpstreamFailure(t *testing.T) {
 
 	result, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 		"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Equal(t, http.StatusOK, rec.Code)
+	var failover *UpstreamFailoverError
+	require.ErrorAs(t, err, &failover)
+	require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+	require.Nil(t, result)
 	require.Zero(t, rec.Body.Len())
-	require.Nil(t, result.FirstTokenMs)
-
-	streamErrs := GetOpsStreamErrors(c)
-	require.Len(t, streamErrs, 1)
-	require.Equal(t, "upstream_error", streamErrs[0].ErrType)
-	require.Equal(t, geminiSignalEmptyStreamReason, streamErrs[0].Code)
-	require.Equal(t, http.StatusBadGateway, streamErrs[0].IntendedStatus)
-	require.True(t, streamErrs[0].CountTowardsSLA)
+	require.False(t, c.Writer.Written())
+	require.Contains(t, string(failover.ResponseBody), geminiSignalEmptyStreamReason)
 
 	events := upstreamErrorEventsFromContext(t, c)
 	require.Len(t, events, 1)
-	require.Equal(t, "stream_failed", events[0].Kind)
+	require.Equal(t, "stream_error", events[0].Kind)
 	require.Equal(t, int64(703), events[0].AccountID)
 }
 
@@ -418,13 +412,12 @@ func TestGeminiForwardNative_StreamWithoutDataEventsIsEmpty(t *testing.T) {
 			c, rec := newGeminiNativeTestContext(t)
 			_, err := svc.ForwardNative(context.Background(), c, geminiSignalTestAccount(),
 				"gemini-3.7-flash", "streamGenerateContent", true, geminiSignalTestRequest())
-			require.NoError(t, err)
-			require.Equal(t, body, rec.Body.String())
-			streamErrs := GetOpsStreamErrors(c)
-			require.Len(t, streamErrs, 1)
-			require.Equal(t, geminiSignalEmptyStreamReason, streamErrs[0].Code)
-			require.True(t, streamErrs[0].CountTowardsSLA)
-			require.False(t, streamErrs[0].NonStream)
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Equal(t, http.StatusBadGateway, failover.StatusCode)
+			require.Contains(t, string(failover.ResponseBody), geminiSignalEmptyStreamReason)
+			require.Empty(t, rec.Body.String())
+			require.False(t, c.Writer.Written())
 		})
 	}
 }

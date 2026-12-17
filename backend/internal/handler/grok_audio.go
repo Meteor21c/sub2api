@@ -144,15 +144,17 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	started := time.Now()
 	audioObserved, proxyErr := h.gatewayService.ProxyGrokRealtimeConn(c.Request.Context(), c, conn, upstream)
 	elapsed := time.Since(started)
+	// Always bill observed realtime audio regardless of how the session terminated
+	// (malformed JSON, policy close, abnormal disconnect, etc.).
+	if result := grokRealtimeBillingResult(model, elapsed, audioObserved); result != nil {
+		h.recordGrokVoiceUsage(c, apiKey, selection.Account, subscription, "realtime", nil, result)
+	}
 	if proxyErr != nil {
 		reqLog.Info("grok_realtime.proxy_failed", zap.Error(proxyErr))
 		if !isExpectedGrokRealtimeClose(proxyErr) {
 			_ = conn.Close(coderws.StatusInternalError, "upstream realtime websocket failed")
 			return
 		}
-	}
-	if result := grokRealtimeBillingResult(model, elapsed, audioObserved); result != nil {
-		h.recordGrokVoiceUsage(c, apiKey, selection.Account, subscription, "realtime", nil, result)
 	}
 }
 
@@ -250,26 +252,66 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 		contentType = "application/json"
 	}
 
+	subject, _ := middleware2.GetAuthSubjectFromContext(c)
+	ownerUserID := subject.UserID
+	if ownerUserID <= 0 && apiKey.User != nil {
+		ownerUserID = apiKey.User.ID
+	}
+	trimmedEndpoint := strings.Trim(strings.TrimSpace(endpoint), "/")
+	endpointParts := strings.Split(trimmedEndpoint, "/")
+	boundCustomVoiceAccountID := int64(0)
+	if len(endpointParts) > 0 && endpointParts[0] == "custom-voices" {
+		service.SetGrokCustomVoiceOwner(c, apiKey.GroupID, ownerUserID, apiKey.ID)
+		if len(endpointParts) >= 2 {
+			voiceID := strings.TrimSpace(endpointParts[1])
+			boundID, owned := h.gatewayService.ValidateAndResolveGrokCustomVoiceAccount(
+				c.Request.Context(),
+				apiKey.GroupID,
+				voiceID,
+				ownerUserID,
+				apiKey.ID,
+			)
+			if !owned {
+				h.errorResponse(c, http.StatusNotFound, "not_found_error", "Custom voice not found")
+				return
+			}
+			boundCustomVoiceAccountID = boundID
+		}
+	}
+
 	failed := map[int64]struct{}{}
 	var last *service.UpstreamFailoverError
 	reqLog := requestLogger(c, "handler.openai_gateway.grok_voice", zap.String("endpoint", endpoint))
 	selectionModel := "grok-4.5"
 
 	for attempts := 0; attempts < 4; attempts++ {
-		selection, _, selectErr := h.gatewayService.SelectAccountWithSchedulerForCapability(
-			c.Request.Context(),
-			apiKey.GroupID,
-			"",
-			"",
-			selectionModel,
-			failed,
-			service.OpenAIUpstreamTransportHTTPSSE,
-			service.OpenAIEndpointCapabilityChatCompletions,
-			false,
-			false,
-			false,
-			service.PlatformGrok,
-		)
+		var selection *service.AccountSelectionResult
+		var selectErr error
+		if boundCustomVoiceAccountID > 0 {
+			selection, _, selectErr = h.gatewayService.SelectMediaVideoRequestAccount(
+				c.Request.Context(),
+				apiKey.GroupID,
+				"",
+				boundCustomVoiceAccountID,
+				selectionModel,
+				service.PlatformGrok,
+			)
+		} else {
+			selection, _, selectErr = h.gatewayService.SelectAccountWithSchedulerForCapability(
+				c.Request.Context(),
+				apiKey.GroupID,
+				"",
+				"",
+				selectionModel,
+				failed,
+				service.OpenAIUpstreamTransportHTTPSSE,
+				service.OpenAIEndpointCapabilityChatCompletions,
+				false,
+				false,
+				false,
+				service.PlatformGrok,
+			)
+		}
 		if selectErr != nil || selection == nil || selection.Account == nil {
 			if last != nil {
 				h.handleFailoverExhausted(c, last, false)

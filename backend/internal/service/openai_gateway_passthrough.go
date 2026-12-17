@@ -598,6 +598,10 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		return nil, normalizeErr
 	}
 
+	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body); err != nil {
+		return nil, err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -1697,7 +1701,7 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		}
 	}
 	switch {
-	case strings.Contains(combined, "rate_limit"):
+	case code == "insufficient_quota" || errType == "insufficient_quota" || strings.Contains(combined, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "invalid_request"):
 		return http.StatusBadRequest
@@ -1897,6 +1901,9 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 		return false
 	}
+	if isGrokContentPolicyRejection(http.StatusForbidden, payload) {
+		return false
+	}
 	if isOpenAIContextWindowError(message, payload) {
 		return false
 	}
@@ -1949,13 +1956,17 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit {
 		return false
 	}
+	if isGrokContentPolicyRejection(http.StatusForbidden, payload) {
+		return false
+	}
 	if isOpenAIContextWindowError(message, payload) {
 		return false
 	}
 	if isOpenAIUpstreamAccessStateError(message, payload) {
 		return true
 	}
-	switch openAIStreamFailedEventSemanticStatus(payload, message) {
+	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)
+	switch semanticStatus {
 	case http.StatusForbidden:
 		return openAIStream403AccountFailure(payload, message)
 	case http.StatusUnauthorized, http.StatusTooManyRequests, 529:
@@ -1964,12 +1975,27 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isOpenAITransientProcessingError(http.StatusBadRequest, message, payload) {
 		return true
 	}
+	if semanticStatus == http.StatusBadRequest {
+		return false
+	}
+	if semanticStatus == http.StatusServiceUnavailable || openAIStreamExplicitServerFailure(payload) {
+		return true
+	}
 	combined := strings.ToLower(strings.TrimSpace(message + " " +
 		gjson.GetBytes(payload, "error.message").String() + " " +
 		gjson.GetBytes(payload, "response.error.message").String()))
 	return strings.Contains(combined, "temporary") ||
 		strings.Contains(combined, "try again") ||
 		strings.Contains(combined, "please retry")
+}
+
+func openAIStreamExplicitServerFailure(payload []byte) bool {
+	for _, path := range openAIStreamErrorStatusPaths {
+		if status := gjson.GetBytes(payload, path).Int(); status >= 500 && status < 600 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
@@ -2430,6 +2456,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			dataBytes := []byte(data)
 			trimmedData := strings.TrimSpace(data)
 			rawEventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
+			if rawEventType == "error" {
+				if normalized := openAICompatPayloadWithEventType(data, rawEventType); normalized != data {
+					dataBytes, trimmedData, line = []byte(normalized), strings.TrimSpace(normalized), "data: "+normalized
+				}
+			}
 			observer.ObserveOpenAI(dataBytes, rawEventType)
 			if needModelReplace {
 				line = s.replaceModelInSSELine(line, mappedModel, originalModel)

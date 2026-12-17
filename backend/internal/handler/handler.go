@@ -8,6 +8,7 @@ import (
 // AdminHandlers contains all admin-related HTTP handlers
 type AdminHandlers struct {
 	Dashboard              *admin.DashboardHandler
+	BusinessMonitor        *admin.BusinessMonitorHandler
 	User                   *admin.UserHandler
 	Group                  *admin.GroupHandler
 	Account                *admin.AccountHandler
@@ -43,10 +44,12 @@ type AdminHandlers struct {
 	Affiliate              *admin.AffiliateHandler
 	Compliance             *admin.ComplianceHandler
 	AuditLog               *admin.AuditLogHandler
+	AvailabilityV2         *admin.AvailabilityV2Handler
 }
 
 // Handlers contains all HTTP handlers
 type Handlers struct {
+	CanvasPilot      *CanvasPilotHandler
 	Auth             *AuthHandler
 	User             *UserHandler
 	MCPOAuth         *MCPOAuthHandler
@@ -69,6 +72,7 @@ type Handlers struct {
 	ModelPlaza       *ModelPlazaHandler
 	AsyncImage       *AsyncImageHandler
 	BatchImage       *BatchImageHandler
+	ModelTest        *ModelTestHandler
 }
 
 // BuildInfo contains build-time information

@@ -164,6 +164,34 @@ func TestChannelMonitorV2AdminScopeRemainsGlobal(t *testing.T) {
 	require.Equal(t, pq.Array([]int64{9}), args[3])
 }
 
+func TestChannelMonitorV2CardsLoadGroupPricingInOneQuery(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+	ids := []int64{7, 8, 9}
+	mock.ExpectQuery(`SELECT id, COALESCE\(name, ''\).*rate_multiplier, subscription_type, peak_rate_enabled, peak_start, peak_end, peak_rate_multiplier, sort_order FROM groups WHERE id = ANY\(\$1\) AND deleted_at IS NULL AND status = 'active'`).
+		WithArgs(pq.Array(ids)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "rate_multiplier", "subscription_type", "peak_rate_enabled", "peak_start", "peak_end", "peak_rate_multiplier", "sort_order"}).
+			AddRow(7, "Plus", "openai", "0.1300", "standard", false, "", "", "1.0000", 4).
+			AddRow(9, "Bundle", "anthropic", "0.0000", "subscription", true, "09:00", "17:00", "1.5000", 1))
+	groups, err := repo.loadChannelMonitorV2GroupInfo(context.Background(), ids)
+	require.NoError(t, err)
+	require.Len(t, groups, 2)
+	require.NotContains(t, groups, int64(8))
+	require.Equal(t, "Plus", groups[7].name)
+	require.Equal(t, "openai", groups[7].platform)
+	require.Equal(t, .13, groups[7].pricing.RateMultiplier)
+	require.Equal(t, 4, groups[7].pricing.SortOrder)
+	require.Equal(t, 0.0, groups[9].pricing.RateMultiplier)
+	require.True(t, groups[9].pricing.PeakRateEnabled)
+	require.True(t, groups[9].pricing.IsSubscriptionType())
+	require.Equal(t, "09:00", groups[9].pricing.PeakStart)
+	require.Equal(t, "17:00", groups[9].pricing.PeakEnd)
+	require.Equal(t, 1.5, groups[9].pricing.PeakRateMultiplier)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestChannelMonitorV2MatrixDoesNotSeedGroupsForEmptyViewerScope(t *testing.T) {
 	filter := service.ChannelMonitorV2Filter{RestrictGroups: true}
 	cfg := service.ChannelMonitorV2Config{

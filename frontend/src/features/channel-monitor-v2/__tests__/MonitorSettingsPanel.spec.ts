@@ -43,7 +43,7 @@ function config(): MonitorConfig {
     group_ids: [42],
     ignored_error_categories: [],
     health_thresholds: {
-      minimum_sample: 70, warning_error_rate: 0.1, critical_error_rate: 0.3,
+      minimum_sample: 70, card_minimum_sample: 7, warning_error_rate: 0.1, critical_error_rate: 0.3,
       target_ttft_ms: 1500, warning_ttft_ms: 2000, critical_ttft_ms: 5000,
       warning_cache_rate: 0.7, critical_cache_rate: 0.4,
       error_weight: 0.5, ttft_weight: 0.3, cache_weight: 0.2,
@@ -111,6 +111,21 @@ describe('MonitorSettingsPanel platform configuration', () => {
       expect.objectContaining({ value: 'deepseek' })
     )
     reloaded.unmount()
+  })
+
+  it('defaults old settings to five samples per card and saves changes separately from the analysis threshold', async () => {
+    const old = config()
+    delete old.health_thresholds.card_minimum_sample
+    const wrapper = await panel(old)
+    const field = wrapper.findAll('label').find(l => l.text().includes('fields.cardMinimumSample'))!.get('input')
+    expect((field.element as HTMLInputElement).value).toBe('5')
+    await field.setValue('10')
+    await button(wrapper, 'save').trigger('click')
+    await flushPromises()
+    expect(mocks.updateConfig.mock.calls[0][0].health_thresholds).toEqual({
+      ...old.health_thresholds, card_minimum_sample: 10,
+    })
+    wrapper.unmount()
   })
 
   it('can start with no configured platforms and rejects duplicate additions', async () => {

@@ -911,6 +911,10 @@ export default {
       modelWildcardNotSupported: 'Wildcards are not supported in the model whitelist. Enter an exact model name.',
       modelMappingConflict: 'A mapping already exists for {from} → {to}. Modify or remove it under Model Mapping before adding this whitelist model',
       modelCount: '{count} models',
+      unpricedModelBadge: 'Unpriced',
+      unpricedModelsTitle: '{count} unpriced model(s) detected',
+      unpricedModelsHint:
+        'The following models have no pricing in the catalog, bound group, or channel. The gateway will reject requests for them (HTTP 400) before calling upstream to prevent unbilled usage. Configure pricing in Channels or Group Pricing first:',
       poolMode: 'Pool Mode',
       poolModeHint: 'Enable when upstream is an account pool; errors won\'t mark local account status',
       poolModeInfo:
@@ -1050,8 +1054,17 @@ export default {
         invalid: 'Invalid upstream address (must be a full http(s):// URL)',
         presets: {
           cli: 'Grok Build CLI',
-          official: 'Official API'
+          official: 'Official API',
+          hajimi: 'Hajimi Video'
         }
+      },
+      hajimiVideoTariffs: {
+        title: 'Hajimi Video Pricing per Task',
+        hint: 'Enter amounts in CNY per task. Models without prices cannot accept tasks. Use the model restrictions to choose which models the group offers.',
+        upstream_per_task: 'Upstream price',
+        sale_per_task: 'Sale price',
+        official_per_task: 'Official price (optional)',
+        invalid: 'Enter positive values for both upstream and sale prices. If entered, the official price must also be positive.'
       },
       grokClientToolCache: {
         title: 'Client Tool Cache (May Change Automatic Tool Selection)',
@@ -1230,9 +1243,9 @@ export default {
       noProxy: 'No Proxy',
       concurrency: 'Concurrency',
       loadFactor: 'Load Factor',
-      loadFactorHint: 'Higher load factor increases scheduling frequency',
+      loadFactorHint: 'Used as the denominator for load rate: load is approximately (active concurrency + queued requests) / load factor. A higher value is less likely to be considered full and is scheduled more often; it does not change the concurrency cap. Blank uses concurrency.',
       priority: 'Priority',
-      priorityHint: 'Lower value accounts are used first',
+      priorityHint: 'In the regular scheduler, lower values are preferred first; load rate and last-used time break ties. It affects account choice, not the concurrency cap.',
       billingRateMultiplier: 'Billing Rate Multiplier',
       billingRateMultiplierHint: '0 = free, affects account billing only',
       expiresAt: 'Expires At',

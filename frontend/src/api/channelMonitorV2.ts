@@ -106,6 +106,7 @@ export interface MonitorConfig {
   group_ids: number[]
   health_thresholds: {
     minimum_sample: number
+    card_minimum_sample?: number
     warning_error_rate: number
     critical_error_rate: number
     target_ttft_ms: number
@@ -174,6 +175,32 @@ export interface MonitorMatrixResponse {
   items: MonitorMatrixRow[]
 }
 
+export type CardState = HealthState | 'empty'
+
+export interface MonitorCardMetrics {
+  state: CardState
+  availability: number | null
+  availability_state: HealthState
+  ttft_p50_ms: number | null
+  ttft_state: HealthState
+  cache_rate: number | null
+}
+
+export interface MonitorCard {
+  platform: string
+  group_id: number
+  group_name: string
+  rate_multiplier: number | null
+  summary: MonitorCardMetrics
+  buckets: Array<MonitorCardMetrics & { bucket_start: string }>
+}
+
+export interface MonitorCardsResponse {
+  coverage: MonitorCoverage
+  refresh_interval_seconds: 60 | 300
+  items: MonitorCard[]
+}
+
 export interface MonitorDimensions {
   platforms: Array<{ value: string; label: string; request_count: number }>
   groups: Array<{ id: number; name: string; platform?: string; request_count: number }>
@@ -236,6 +263,11 @@ const requestConfig = (filter: MonitorFilter, signal?: AbortSignal, extraParams:
 })
 
 function base(admin: boolean) { return admin ? '/admin/channel-monitor-v2' : '/channel-monitor-v2' }
+
+export async function getCards(range: MonitorRange, admin = false, signal?: AbortSignal) {
+  const { data } = await apiClient.get<MonitorCardsResponse>(`${base(admin)}/cards`, { params: { range }, signal })
+  return data
+}
 
 export async function getDimensions(filter: MonitorFilter, admin = false, signal?: AbortSignal) {
   const { data } = await apiClient.get<MonitorDimensions>(`${base(admin)}/dimensions`, requestConfig(filter, signal))

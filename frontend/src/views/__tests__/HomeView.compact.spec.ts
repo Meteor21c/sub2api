@@ -59,8 +59,9 @@ function compactDestination(wrapper: ReturnType<typeof mountHome>) {
   return wrapper.get('[data-testid="compact-home"]').findComponent(RouterLinkStub).props('to')
 }
 
-function modelPlazaDestination(wrapper: ReturnType<typeof mountHome>) {
+function modelPlazaDestination(wrapper: ReturnType<typeof mountHome>, area = 'footer') {
   return wrapper
+    .get(area)
     .findAllComponents(RouterLinkStub)
     .find((link) => link.props('to') === '/model-plaza')
     ?.props('to')
@@ -131,7 +132,7 @@ describe('HomeView compact mode', () => {
     expect(appStore.fetchPublicSettings).not.toHaveBeenCalled()
   })
 
-  it('shows the model plaza link to anonymous visitors when public access is enabled', () => {
+  it('shows the model plaza in the compact footer when public access is enabled', () => {
     const wrapper = mountHome({
       compact_home_enabled: true,
       model_plaza_enabled: true,
@@ -139,6 +140,7 @@ describe('HomeView compact mode', () => {
     })
 
     expect(modelPlazaDestination(wrapper)).toBe('/model-plaza')
+    expect(modelPlazaDestination(wrapper, 'header')).toBeUndefined()
   })
 
   it('hides the model plaza link from anonymous visitors when sign-in is required', () => {
@@ -151,25 +153,35 @@ describe('HomeView compact mode', () => {
     expect(modelPlazaDestination(wrapper)).toBeUndefined()
   })
 
-  it('shows the model plaza link to authenticated visitors when sign-in is required', () => {
+  it('leaves the model plaza entry to the account sidebar when signed in', () => {
     authStore.isAuthenticated = true
 
     const wrapper = mountHome({
       compact_home_enabled: true,
       model_plaza_enabled: true,
-      model_plaza_require_auth: true,
+      model_plaza_require_auth: false,
     })
 
-    expect(modelPlazaDestination(wrapper)).toBe('/model-plaza')
+    expect(modelPlazaDestination(wrapper)).toBeUndefined()
+    expect(modelPlazaDestination(wrapper, 'header')).toBeUndefined()
   })
 
-  it('shows the model plaza link in the default home header', () => {
+  it('keeps the public model plaza link in the default home footer', () => {
     const wrapper = mountHome({
       model_plaza_enabled: true,
       model_plaza_require_auth: false,
     })
 
     expect(modelPlazaDestination(wrapper)).toBe('/model-plaza')
+    expect(modelPlazaDestination(wrapper, 'header')).toBeUndefined()
+  })
+
+  it.each([true, false])('keeps the configured documentation link in the footer when compact mode is %s', (compact) => {
+    const url = 'https://docs.example.com/'
+    const wrapper = mountHome({ compact_home_enabled: compact, doc_url: url })
+
+    expect(wrapper.get('footer').find(`a[href="${url}"]`).exists()).toBe(true)
+    expect(wrapper.get('header').find(`a[href="${url}"]`).exists()).toBe(false)
   })
 
   it('hides the model plaza link when the feature is disabled', () => {

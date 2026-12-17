@@ -13,14 +13,22 @@ import (
 )
 
 type channelMonitorV2GroupAuthorizerStub struct {
-	groups []service.Group
-	err    error
-	calls  []int64
+	groups     []service.Group
+	rates      map[int64]float64
+	rateErr    error
+	rateViewer int64
+	err        error
+	calls      []int64
 }
 
 func (s *channelMonitorV2GroupAuthorizerStub) GetAvailableGroups(_ context.Context, userID int64) ([]service.Group, error) {
 	s.calls = append(s.calls, userID)
 	return s.groups, s.err
+}
+
+func (s *channelMonitorV2GroupAuthorizerStub) GetUserGroupRates(_ context.Context, userID int64) (map[int64]float64, error) {
+	s.rateViewer = userID
+	return s.rates, s.rateErr
 }
 
 func TestChannelMonitorV2QueryListSupportsRepeatedAndCommaValues(t *testing.T) {

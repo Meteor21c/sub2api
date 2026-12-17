@@ -25,7 +25,9 @@ func TestResolveBillingServiceTier(t *testing.T) {
 		{name: "no declaration keeps request", requested: "priority", observed: "", billing: "priority"},
 		{name: "no request no declaration", requested: "", observed: "", billing: ""},
 		{name: "response never raises the tier", requested: "", observed: "priority", billing: ""},
-		{name: "flex never raised to default", requested: "flex", observed: "default", billing: "flex"},
+		{name: "flex without upstream confirmation settles to default", requested: "flex", observed: "", billing: "default"},
+		{name: "flex served as default settles to default", requested: "flex", observed: "default", billing: "default"},
+		{name: "flex honoured by upstream stays flex", requested: "flex", observed: "flex", billing: "flex"},
 		{name: "default echoed for untiered request", requested: "", observed: "default", billing: ""},
 		{name: "unknown response tier ignored", requested: "priority", observed: "turbo", billing: "priority"},
 		{name: "case and whitespace normalised", requested: " Priority ", observed: "DEFAULT", billing: "default", downgraded: true},
@@ -93,6 +95,19 @@ func TestApplyServiceTierBillingResolutionOnlyRewritesDowngrades(t *testing.T) {
 			require.True(t, resolution.Downgraded)
 			require.Equal(t, "flex", resolution.Billing)
 			require.Equal(t, "flex", *result.ServiceTier)
+		})
+
+		t.Run("codex "+accountType+" settles unconfirmed flex to default", func(t *testing.T) {
+			requested := "flex"
+			result := &OpenAIForwardResult{ServiceTier: &requested, UpstreamResponseServiceTier: "default"}
+			resolution := ApplyOpenAIServiceTierBillingResolution(
+				&Account{Platform: PlatformOpenAI, Type: accountType},
+				result,
+			)
+			require.False(t, resolution.Downgraded)
+			require.Equal(t, "default", resolution.Billing)
+			require.NotNil(t, result.ServiceTier)
+			require.Equal(t, "default", *result.ServiceTier)
 		})
 
 		t.Run("codex "+accountType+" response never promotes an untiered request", func(t *testing.T) {
@@ -195,7 +210,7 @@ func TestApplyServiceTierBillingResolutionOnlyRewritesDowngrades(t *testing.T) {
 		}
 	})
 
-	t.Run("openai apikey opt-in never promotes untiered or flex requests", func(t *testing.T) {
+	t.Run("openai apikey opt-in preserves untiered requests and still requires flex confirmation", func(t *testing.T) {
 		account := &Account{
 			Platform:    PlatformOpenAI,
 			Type:        AccountTypeAPIKey,
@@ -212,8 +227,13 @@ func TestApplyServiceTierBillingResolutionOnlyRewritesDowngrades(t *testing.T) {
 		flexResult := &OpenAIForwardResult{ServiceTier: &flex, UpstreamResponseServiceTier: "default"}
 		flexRes := ApplyOpenAIServiceTierBillingResolution(account, flexResult)
 		require.False(t, flexRes.Downgraded)
-		require.Equal(t, "flex", flexRes.Billing)
-		require.Same(t, &flex, flexResult.ServiceTier)
+		require.Equal(t, "default", flexRes.Billing)
+		require.NotNil(t, flexResult.ServiceTier)
+		require.Equal(t, "default", *flexResult.ServiceTier)
+
+		confirmed := ResolveOpenAIServiceTierBilling(account, " flex ", " FLEX ")
+		require.Equal(t, "flex", confirmed.Billing)
+		require.Equal(t, "default", ResolveOpenAIServiceTierBilling(account, "flex", "").Billing)
 	})
 
 	t.Run("openai apikey disabled or malformed opt-in still downgrades default echo", func(t *testing.T) {

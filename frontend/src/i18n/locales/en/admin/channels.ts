@@ -130,6 +130,8 @@ export default {
         modelInputHint: 'Press Enter to add, supports paste for batch import.',
         billingMode: 'Billing Mode',
         defaultPrices: 'Default prices (fallback when no interval matches)',
+        unpricedCatalogWarning:
+          'The following models are not in the built-in pricing catalog and have no prices entered here. Enter prices manually or the gateway will reject requests (HTTP 400): {models}',
         inputPrice: 'Input',
         outputPrice: 'Output',
         cacheWritePrice: 'Cache Write',

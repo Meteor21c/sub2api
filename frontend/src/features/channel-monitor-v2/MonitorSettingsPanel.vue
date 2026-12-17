@@ -221,6 +221,10 @@
         </div>
         <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2 lg:grid-cols-4">
           <label class="block">
+            <span class="input-label">{{ t('channelMonitorV2.settings.fields.cardMinimumSample') }}</span>
+            <input v-model.number="draft.health_thresholds.card_minimum_sample" class="input" type="number" min="1" max="10000" step="1" />
+          </label>
+          <label class="block">
             <span class="input-label">{{ t('channelMonitorV2.settings.fields.minimumSample') }}</span>
             <input v-model.number="draft.health_thresholds.minimum_sample" class="input" type="number" min="1" max="10000" />
           </label>
@@ -337,6 +341,7 @@ const systemModeLabel = computed(() => {
 })
 const defaultThresholds = {
   minimum_sample: 50,
+  card_minimum_sample: 5,
   warning_error_rate: 0.05,
   critical_error_rate: 0.20,
   target_ttft_ms: 3000,
@@ -432,7 +437,10 @@ function normalizeConfig(value: MonitorConfig): MonitorConfig {
   const ignored = value.ignored_error_categories
   return {
     ...value,
-    health_thresholds: { ...defaultThresholds, ...(value.health_thresholds || {}) },
+    health_thresholds: {
+      ...defaultThresholds, ...(value.health_thresholds || {}),
+      card_minimum_sample: Math.min(10000, Math.max(1, Math.round(Number(value.health_thresholds?.card_minimum_sample) || defaultThresholds.card_minimum_sample))),
+    },
     // Preserve explicit empty arrays from the server (operator cleared all).
     ignored_error_categories: [
       ...(ignored == null ? [...defaultIgnoredErrorCategories] : ignored),

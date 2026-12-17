@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
 
@@ -44,6 +45,9 @@ type OpenAIRecordUsageInput struct {
 	// Responses handler from stream=true + compaction_trigger. It never stores
 	// the request payload and does not replace the transport request type.
 	NativeCompactionV2 bool
+	// WSTurn is the 1-based WebSocket turn number used to disambiguate fallback
+	// billing dedup IDs when an upstream omits response.id on multi-turn sockets.
+	WSTurn int
 	ChannelUsageFields
 }
 
@@ -340,6 +344,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
 		billingModel = input.OriginalModel
 	}
+	if isCodexModelCostUpgrade(account, billingModel, result.UpstreamModel) &&
+		s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey) == nil {
+		billingModel = strings.TrimSpace(result.UpstreamModel)
+	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite &&
 		concreteBillingModel != "" && billingModel != concreteBillingModel &&
 		!compositeAliasHasExplicitChannelPrice(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), billingModel) {
@@ -361,21 +369,25 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	longContextBillingGate := openAILongContextBillingGate(billingAccount)
 	modelLongContextExempt := openAISubscriptionLongContextExempt(billingAccount, result)
-	cost, err = s.calculateOpenAIRecordUsageCost(
-		ctx,
-		result,
-		apiKey,
-		billingModels,
-		multiplier,
-		imageMultiplier,
-		videoMultiplier,
-		baseMultiplier,
-		tokens,
-		serviceTier,
-		longContextBillingGate,
-		modelLongContextExempt,
-		pricingAt,
-	)
+	if result.FZYVideoBill != nil {
+		cost, err = calculateFZYVideoCostForProviderUsage(result.FZYVideoBill, result.Usage.OutputTokens, result.VideoDurationSeconds, result.FZYVideoUsage)
+	} else {
+		cost, err = s.calculateOpenAIRecordUsageCost(
+			ctx,
+			result,
+			apiKey,
+			billingModels,
+			multiplier,
+			imageMultiplier,
+			videoMultiplier,
+			baseMultiplier,
+			tokens,
+			serviceTier,
+			longContextBillingGate,
+			modelLongContextExempt,
+			pricingAt,
+		)
+	}
 	if err != nil {
 		if !isUsagePricingUnavailableError(err) {
 			return err
@@ -405,7 +417,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		input.BillingModelSource,
 		result.UpstreamResponseModel,
 		result.UpstreamResponseModelConflict,
-		result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
+		result.FZYVideoBill != nil || result.ImageCount > 0 || result.VideoCount > 0 || result.WebSearchCalls > 0 ||
 			result.AudioUsage != nil || result.SearchCount > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
 		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(ctx, responseModel, apiKey); identified {
@@ -430,7 +442,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Free Fast changes only the customer charge. Keep priority TotalCost and
 	// service_tier for upstream accounting, but evaluate ActualCost once more at
 	// the Standard tier using the same channel, peak, and long-context policy.
-	if resultBillsOpenAIFastAtStandard(apiKey, billingAccount, result, serviceTier) {
+	if result.FZYVideoBill == nil && resultBillsOpenAIFastAtStandard(apiKey, billingAccount, result, serviceTier) {
 		standardCost, standardErr := s.calculateOpenAIRecordUsageCost(
 			withCapOpenAIFastTurnTierToStandard(ctx),
 			result,
@@ -470,6 +482,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result.OpenAIWSMode {
 		if upstreamRequestID := strings.TrimSpace(result.RequestID); upstreamRequestID != "" {
 			requestID = upstreamRequestID
+		} else if input.WSTurn > 0 {
+			requestID = fmt.Sprintf("%s:turn:%d", requestID, input.WSTurn)
 		}
 	}
 	// Async Grok video: always use the stable task id for dedup (status + content polls
@@ -548,6 +562,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.VideoCount = result.VideoCount
 		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionOrDefault(result.VideoResolution))
 		videoDurationSeconds := NormalizeVideoBillingDurationSecondsOrDefault(result.VideoDurationSeconds)
+		if result.FZYVideoBill != nil {
+			videoDurationSeconds = fzyVideoDuration(result.FZYVideoBill, result.VideoDurationSeconds)
+			if result.FZYVideoBill.Price.Resolution != "" {
+				usageLog.VideoResolution = optionalTrimmedStringPtr(result.FZYVideoBill.Price.Resolution)
+			}
+		}
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
@@ -561,7 +581,14 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.ActualCost = cost.ActualCost
 		usageLog.LongContextBillingApplied = cost.LongContextBillingApplied
 	}
-	if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
+	if result.FZYVideoBill != nil && cost != nil && cost.TotalCost > 0 {
+		usageLog.RateMultiplier = cost.ActualCost / cost.TotalCost
+		if discount, discountErr := decimal.NewFromString(result.FZYVideoBill.Price.DiscountRate); discountErr == nil {
+			if markup, markupErr := decimal.NewFromString(result.FZYVideoBill.Price.MarkupRate); markupErr == nil {
+				usageLog.RateMultiplier = discount.Mul(markup).InexactFloat64()
+			}
+		}
+	} else if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = videoMultiplier
 	} else if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = imageMultiplier
@@ -616,9 +643,17 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）
 	if apiKey.GroupID != nil {
+		accountStatsBaseCost := cost.TotalCost
+		if result.FZYVideoBill != nil {
+			providerCost, providerErr := result.FZYVideoBill.Price.ProviderCostForProviderUsage(result.Usage.OutputTokens, fzyVideoDuration(result.FZYVideoBill, result.VideoDurationSeconds), result.FZYVideoUsage)
+			if providerErr != nil {
+				return providerErr
+			}
+			accountStatsBaseCost = providerCost
+		}
 		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, result.TurnUsages, cost.TotalCost, pricingAt,
+			tokens, result.TurnUsages, accountStatsBaseCost, pricingAt,
 			accountStatsLongContextPricingEnabled(longContextBillingGate) && !modelLongContextExempt, 1,
 		)
 	}
@@ -631,19 +666,26 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		return nil
 	}
 
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
-		Cost:                       cost,
-		User:                       user,
-		APIKey:                     apiKey,
-		Account:                    account,
-		Subscription:               subscription,
-		RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
-		IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
-		AccountRateMultiplier:      accountRateMultiplier,
-		APIKeyService:              input.APIKeyService,
-		Platform:                   quotaPlatform,
-		SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
-	}, s.billingDeps(), s.usageBillingRepo)
+	billingErr := func() error {
+		params := &postUsageBillingParams{
+			Cost:                       cost,
+			User:                       user,
+			APIKey:                     apiKey,
+			Account:                    account,
+			Subscription:               subscription,
+			RequestPayloadHash:         resolveUsageBillingPayloadFingerprint(ctx, input.RequestPayloadHash),
+			IsSubscriptionBill:         isSubscriptionBilling && !simpleModeKeyRateLimitOnly,
+			AccountRateMultiplier:      accountRateMultiplier,
+			APIKeyService:              input.APIKeyService,
+			Platform:                   quotaPlatform,
+			SimpleModeKeyRateLimitOnly: simpleModeKeyRateLimitOnly,
+		}
+		if result.FZYVideoBill != nil {
+			return s.applyFZYVideoUsageBilling(ctx, requestID, usageLog, params, result.FZYVideoBill, result.Usage.OutputTokens, result.VideoDurationSeconds, result.FZYVideoUsage)
+		}
+		_, err := applyUsageBilling(ctx, requestID, usageLog, params, s.billingDeps(), s.usageBillingRepo)
+		return err
+	}()
 
 	if billingErr != nil {
 		usageLog.ActualCost = 0
@@ -653,6 +695,21 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 
 	return nil
+}
+
+// OpenAIUsageHasBillableTokens reports whether an OpenAIUsage snapshot carries
+// any non-zero token counts that must be billed even after a partial disconnect.
+func OpenAIUsageHasBillableTokens(u OpenAIUsage) bool {
+	return openAIUsageHasAnyTokens(u)
+}
+
+func openAIUsageHasAnyTokens(u OpenAIUsage) bool {
+	return u.InputTokens > 0 ||
+		u.OutputTokens > 0 ||
+		u.CacheReadInputTokens > 0 ||
+		u.CacheCreationInputTokens > 0 ||
+		u.ImageInputTokens > 0 ||
+		u.ImageOutputTokens > 0
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -55,6 +56,7 @@ const maxTokenLength = 8192
 
 // refreshTokenPrefix is the prefix for refresh tokens to distinguish them from access tokens.
 const refreshTokenPrefix = "rt_"
+const magentRefreshTokenPrefix = "mrt_"
 
 // JWTClaims JWT载荷数据
 type JWTClaims struct {
@@ -172,8 +174,11 @@ func (s *AuthService) Register(ctx context.Context, email, password string) (str
 // RegisterWithVerification 用户注册（支持邮件验证、优惠码、邀请码和邀请返利码），返回token和用户。
 func (s *AuthService) RegisterWithVerification(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode string) (string, *User, error) {
 	// 检查是否开放注册（默认关闭：settingService 未配置时不允许注册）
-	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
+	if s.settingService == nil {
 		return "", nil, ErrRegDisabled
+	}
+	if err := s.settingService.CheckRegistrationAllowed(ctx); err != nil {
+		return "", nil, err
 	}
 
 	// 防止用户注册 LinuxDo OAuth 合成邮箱，避免第三方登录与本地账号发生碰撞。
@@ -255,6 +260,9 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		Status:       StatusActive,
 	}
 
+	if err := s.settingService.CheckRegistrationAllowed(ctx); err != nil {
+		return "", nil, err
+	}
 	if err := s.createUserAndClaimInvitation(ctx, user, invitationRedeemCode); err != nil {
 		// 优先检查邮箱冲突错误（竞态条件下可能发生）
 		switch {
@@ -317,8 +325,11 @@ type SendVerifyCodeResult struct {
 // SendVerifyCode 发送邮箱验证码（同步方式）
 func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale ...string) error {
 	// 检查是否开放注册（默认关闭）
-	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
+	if s.settingService == nil {
 		return ErrRegDisabled
+	}
+	if err := s.settingService.CheckRegistrationAllowed(ctx); err != nil {
+		return err
 	}
 
 	if isReservedEmail(email) {
@@ -356,9 +367,11 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 	logger.LegacyPrintf("service.auth", "[Auth] SendVerifyCodeAsync called for email: %s", email)
 
 	// 检查是否开放注册（默认关闭）
-	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
-		logger.LegacyPrintf("service.auth", "%s", "[Auth] Registration is disabled")
+	if s.settingService == nil {
 		return nil, ErrRegDisabled
+	}
+	if err := s.settingService.CheckRegistrationAllowed(ctx); err != nil {
+		return nil, err
 	}
 
 	if isReservedEmail(email) {
@@ -597,8 +610,11 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// OAuth 首次登录视为注册（fail-close：settingService 未配置时不允许注册）
-			if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
+			if s.settingService == nil {
 				return "", nil, ErrRegDisabled
+			}
+			if err := s.settingService.CheckRegistrationAllowed(ctx); err != nil {
+				return "", nil, err
 			}
 
 			randomPassword, err := randomHexString(32)
@@ -630,6 +646,9 @@ func (s *AuthService) LoginOrRegisterOAuth(ctx context.Context, email, username 
 				SignupSource: signupSource,
 			}
 
+			if err := s.settingService.CheckRegistrationAllowed(ctx); err != nil {
+				return "", nil, err
+			}
 			if err := s.userRepo.Create(ctx, newUser); err != nil {
 				if errors.Is(err, ErrEmailExists) {
 					// 并发场景：GetByEmail 与 Create 之间用户被创建。
@@ -686,6 +705,25 @@ func (s *AuthService) canBypassRegistrationDisabledForOAuth(ctx context.Context,
 	return cfg.CorpRestrictionPolicy == "internal_only"
 }
 
+// checkOAuthRegistrationAllowed preserves the provider's master-switch exception,
+// while applying daily opening hours unconditionally for new account creation.
+func (s *AuthService) checkOAuthRegistrationAllowed(ctx context.Context, signupSource string) error {
+	if s.settingService == nil {
+		return ErrRegDisabled
+	}
+	policy, err := s.settingService.getRegistrationPolicy(ctx)
+	if err != nil {
+		return ErrRegDisabled
+	}
+	if err := policy.scheduleError(s.settingService.registrationTime()); err != nil {
+		return err
+	}
+	if !policy.enabled && !s.canBypassRegistrationDisabledForOAuth(ctx, signupSource) {
+		return ErrRegDisabled
+	}
+	return nil
+}
+
 // LoginOrRegisterOAuthWithTokenPair 用于第三方 OAuth/SSO 登录，返回完整的 TokenPair。
 // 与 LoginOrRegisterOAuth 功能相同，但返回 TokenPair 而非单个 token。
 // invitationCode 仅在邀请码注册模式下新用户注册时使用；已有账号登录时忽略。
@@ -726,8 +764,8 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			// OAuth 首次登录视为注册
-			if s.settingService == nil || (!s.settingService.IsRegistrationEnabled(ctx) && !s.canBypassRegistrationDisabledForOAuth(ctx, signupSource)) {
-				return nil, nil, ErrRegDisabled
+			if err := s.checkOAuthRegistrationAllowed(ctx, signupSource); err != nil {
+				return nil, nil, err
 			}
 
 			// 检查是否需要邀请码
@@ -788,6 +826,9 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 				defer func() { _ = tx.Rollback() }()
 				txCtx := dbent.NewTxContext(ctx, tx)
 
+				if err := s.checkOAuthRegistrationAllowed(ctx, signupSource); err != nil {
+					return nil, nil, err
+				}
 				if err := s.userRepo.Create(txCtx, newUser); err != nil {
 					if errors.Is(err, ErrEmailExists) {
 						user, err = s.userRepo.GetByEmail(ctx, email)
@@ -816,6 +857,9 @@ func (s *AuthService) loginOrRegisterOAuthWithTokenPair(ctx context.Context, ema
 					s.bindOAuthAffiliate(ctx, user.ID, affiliateCode)
 				}
 			} else {
+				if err := s.checkOAuthRegistrationAllowed(ctx, signupSource); err != nil {
+					return nil, nil, err
+				}
 				if err := s.userRepo.Create(ctx, newUser); err != nil {
 					if errors.Is(err, ErrEmailExists) {
 						user, err = s.userRepo.GetByEmail(ctx, email)
@@ -1372,8 +1416,25 @@ func buildEmailSuffixNotAllowedError(whitelist []string) error {
 	})
 }
 
-// ValidateToken 验证JWT token并返回用户声明
+const magentSessionPrefix = "magent:"
+
+// ValidateToken verifies a regular web session. Desktop sessions are accepted
+// only by ValidatePanelToken on the account data routes they need.
 func (s *AuthService) ValidateToken(tokenString string) (*JWTClaims, error) {
+	return s.validateToken(tokenString, false)
+}
+
+func (s *AuthService) ValidatePanelToken(tokenString, method, route string) (*JWTClaims, error) {
+	if method == "GET" {
+		switch route {
+		case "/api/v1/auth/me", "/api/v1/keys", "/api/v1/usage", "/api/v1/usage/dashboard/stats", "/api/v1/model-plaza":
+			return s.validateToken(tokenString, true)
+		}
+	}
+	return s.ValidateToken(tokenString)
+}
+
+func (s *AuthService) validateToken(tokenString string, allowMagent bool) (*JWTClaims, error) {
 	// 先做长度校验，尽早拒绝异常超长 token，降低 DoS 风险。
 	if len(tokenString) > maxTokenLength {
 		return nil, ErrTokenTooLarge
@@ -1392,7 +1453,11 @@ func (s *AuthService) ValidateToken(tokenString string) (*JWTClaims, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-		return []byte(s.cfg.JWT.Secret), nil
+		claims, ok := token.Claims.(*JWTClaims)
+		if !ok || (strings.HasPrefix(claims.SessionID, magentSessionPrefix) && !allowMagent) {
+			return nil, ErrInvalidToken
+		}
+		return s.sessionSigningKey(claims.SessionID), nil
 	})
 
 	if err != nil {
@@ -1412,6 +1477,17 @@ func (s *AuthService) ValidateToken(tokenString string) (*JWTClaims, error) {
 	}
 
 	return nil, ErrInvalidToken
+}
+
+func (s *AuthService) sessionSigningKey(sessionID string) []byte {
+	key := []byte(s.cfg.JWT.Secret)
+	if !strings.HasPrefix(sessionID, magentSessionPrefix) {
+		return key
+	}
+	// Older servers must reject restricted sessions if an update is rolled back.
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte("sub2api.magent.session.v1"))
+	return mac.Sum(nil)
 }
 
 func randomHexString(byteLength int) (string, error) {
@@ -1470,7 +1546,7 @@ func (s *AuthService) generateAccessToken(user *User, sessionID, bindingHash str
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := token.SignedString([]byte(s.cfg.JWT.Secret))
+	tokenString, err := token.SignedString(s.sessionSigningKey(sessionID))
 	if err != nil {
 		return "", fmt.Errorf("sign token: %w", err)
 	}
@@ -1712,6 +1788,15 @@ type TokenPairWithUser struct {
 	UserRole string
 }
 
+func (s *AuthService) GenerateMagentTokenPair(ctx context.Context, user *User) (*TokenPair, error) {
+	id, err := randomHexString(16)
+	if err != nil {
+		return nil, err
+	}
+	// RefreshTokenPair reuses the family ID, so rotation retains this scope.
+	return s.GenerateTokenPair(ctx, user, magentSessionPrefix+id)
+}
+
 // GenerateTokenPair 生成Access Token和Refresh Token对
 // familyID: 可选的Token家族ID，用于Token轮转时保持家族关系
 func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyID string) (*TokenPair, error) {
@@ -1756,11 +1841,6 @@ func (s *AuthService) generateRefreshToken(ctx context.Context, user *User, fami
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return "", fmt.Errorf("generate random bytes: %w", err)
 	}
-	rawToken := refreshTokenPrefix + hex.EncodeToString(tokenBytes)
-
-	// 计算Token哈希（存储哈希而非原始Token）
-	tokenHash := hashToken(rawToken)
-
 	// 如果没有提供familyID，生成新的
 	if familyID == "" {
 		familyBytes := make([]byte, 16)
@@ -1769,6 +1849,13 @@ func (s *AuthService) generateRefreshToken(ctx context.Context, user *User, fami
 		}
 		familyID = hex.EncodeToString(familyBytes)
 	}
+	prefix := refreshTokenPrefix
+	if strings.HasPrefix(familyID, magentSessionPrefix) {
+		prefix = magentRefreshTokenPrefix
+	}
+	rawToken := prefix + hex.EncodeToString(tokenBytes)
+	// 计算Token哈希（存储哈希而非原始Token）
+	tokenHash := hashToken(rawToken)
 
 	now := time.Now()
 	ttl := time.Duration(s.cfg.JWT.RefreshTokenExpireDays) * 24 * time.Hour
@@ -1811,7 +1898,8 @@ func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string)
 	}
 
 	// 验证Token格式
-	if !strings.HasPrefix(refreshToken, refreshTokenPrefix) {
+	isMagent := strings.HasPrefix(refreshToken, magentRefreshTokenPrefix)
+	if !isMagent && !strings.HasPrefix(refreshToken, refreshTokenPrefix) {
 		return nil, ErrRefreshTokenInvalid
 	}
 
@@ -1827,6 +1915,9 @@ func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string)
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Error getting refresh token: %v", err)
 		return nil, ErrServiceUnavailable
+	}
+	if isMagent != strings.HasPrefix(data.FamilyID, magentSessionPrefix) {
+		return nil, ErrRefreshTokenInvalid
 	}
 
 	// 检查Token是否过期
@@ -1899,7 +1990,7 @@ func (s *AuthService) RevokeRefreshToken(ctx context.Context, refreshToken strin
 	if s.refreshTokenCache == nil {
 		return nil // No-op if cache not configured
 	}
-	if !strings.HasPrefix(refreshToken, refreshTokenPrefix) {
+	if !strings.HasPrefix(refreshToken, refreshTokenPrefix) && !strings.HasPrefix(refreshToken, magentRefreshTokenPrefix) {
 		return ErrRefreshTokenInvalid
 	}
 

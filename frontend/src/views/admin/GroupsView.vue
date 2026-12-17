@@ -866,6 +866,13 @@
               </p>
             </div>
           </div>
+          <UnpricedModelsWarning
+            v-if="createModelAllowlistState.enabled"
+            :models="createAllowlistSelectedModels"
+            :locally-priced-models="createGroupLocallyPricedModels"
+            :platform="createForm.platform"
+            class="mt-2"
+          />
         </div>
 
         <!-- 图片生成计费配置 -->
@@ -2462,6 +2469,14 @@
               </p>
             </div>
           </div>
+          <UnpricedModelsWarning
+            v-if="editModelAllowlistState.enabled"
+            :models="editAllowlistSelectedModels"
+            :locally-priced-models="editGroupLocallyPricedModels"
+            :group-ids="editingGroup ? [editingGroup.id] : []"
+            :platform="editForm.platform"
+            class="mt-2"
+          />
         </div>
 
         <!-- 图片生成计费配置 -->
@@ -4235,6 +4250,7 @@ import GroupCapacityBadge from "@/components/common/GroupCapacityBadge.vue";
 import ReasoningEffortPolicyFields from "@/components/admin/group/ReasoningEffortPolicyFields.vue";
 import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAccountsField.vue";
 import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
+import UnpricedModelsWarning from "@/components/account/UnpricedModelsWarning.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
   apiIntervalsToForm,
@@ -4844,6 +4860,34 @@ const createModelAllowlistSelectedCount = computed(
 const editModelAllowlistSelectedCount = computed(
   () => editModelAllowlistState.items.filter((item) => item.selected).length,
 );
+const collectLocallyPricedModels = (entries: PricingFormEntry[]): string[] => {
+  const filled = (v: string | number | null | undefined) => v !== null && v !== undefined && String(v).trim() !== "";
+  const models: string[] = [];
+  for (const entry of entries) {
+    const hasPrice =
+      entry.billing_mode !== "token" ||
+      filled(entry.input_price) ||
+      filled(entry.output_price) ||
+      filled(entry.cache_write_price) ||
+      filled(entry.cache_write_1h_price) ||
+      filled(entry.cache_write_12h_price) ||
+      filled(entry.cache_read_price) ||
+      filled(entry.image_input_price) ||
+      filled(entry.image_output_price);
+    if (hasPrice) {
+      models.push(...entry.models);
+    }
+  }
+  return models;
+};
+const createAllowlistSelectedModels = computed(() =>
+  createModelAllowlistState.items.filter((item) => item.selected).map((item) => item.id),
+);
+const editAllowlistSelectedModels = computed(() =>
+  editModelAllowlistState.items.filter((item) => item.selected).map((item) => item.id),
+);
+const createGroupLocallyPricedModels = computed(() => collectLocallyPricedModels(createForm.model_pricing));
+const editGroupLocallyPricedModels = computed(() => collectLocallyPricedModels(editForm.model_pricing));
 const createAllowlistCustomEntry = ref("");
 const editAllowlistCustomEntry = ref("");
 const createAllowlistCustomErrorKey = ref<string | null>(null);

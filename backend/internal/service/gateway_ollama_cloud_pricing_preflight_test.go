@@ -43,8 +43,9 @@ func TestGenericGatewayOllamaCloudPricingPreflight(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.False(t, gjson.GetBytes(rec.Body.Bytes(), "type").Exists(), "OpenAI 入站使用 OpenAI 错误信封")
 
-	// 有价模型、非 ollama 账号不受预检影响。
+	// 有价模型通过预检；全平台无定价模型（含 Kimi 等非 ollama_cloud 平台）均被拦截。
 	require.NoError(t, svc.enforceOllamaCloudRequestPricingPreflight(context.Background(), nil, ollama, []byte(`{"model":"gpt-oss:120b"}`), ""))
-	require.NoError(t, svc.enforceOllamaCloudRequestPricingPreflight(context.Background(), nil,
-		&Account{ID: 10, Platform: PlatformKimi, Type: AccountTypeAPIKey}, []byte(`{"model":"unpriced-ollama-model"}`), ""))
+	kimi := &Account{ID: 10, Platform: PlatformKimi, Type: AccountTypeAPIKey}
+	require.Error(t, svc.enforceOllamaCloudRequestPricingPreflight(context.Background(), nil, kimi, []byte(`{"model":"unpriced-ollama-model"}`), ""))
+	require.NoError(t, svc.enforceOllamaCloudRequestPricingPreflight(context.Background(), nil, kimi, []byte(`{"model":"kimi-k2.5"}`), ""))
 }

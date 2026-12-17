@@ -101,6 +101,14 @@
 
         <!-- Token mode -->
         <div v-if="entry.billing_mode === 'token'">
+          <div
+            v-if="unpricedCatalogModels.length > 0"
+            data-testid="pricing-entry-unpriced-warning"
+            role="alert"
+            class="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/80 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            {{ t('admin.channels.form.unpricedCatalogWarning', { models: unpricedCatalogModels.join(', ') }) }}
+          </div>
           <!-- Default prices (fallback when no interval matches) -->
           <label class="mt-3 block text-xs font-medium text-gray-500 dark:text-gray-400">
             {{ t('admin.channels.form.defaultPrices') }}
@@ -310,7 +318,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -360,6 +368,82 @@ const billingModeLabel = computed(() => {
 const reasoningEffortMultiplierError = computed(() =>
   validateReasoningEffortMultipliers(props.entry.reasoning_effort_multipliers, t)
 )
+
+const hasConfiguredTokenRate = computed(() => {
+  const e = props.entry
+  const filled = (v: string | number | null | undefined) => v !== null && v !== undefined && String(v).trim() !== ''
+  if (
+    filled(e.input_price) ||
+    filled(e.output_price) ||
+    filled(e.cache_write_price) ||
+    filled(e.cache_write_1h_price) ||
+    filled(e.cache_write_12h_price) ||
+    filled(e.cache_read_price) ||
+    filled(e.image_input_price) ||
+    filled(e.image_output_price)
+  ) {
+    return true
+  }
+  return (e.intervals || []).some(
+    (iv) =>
+      filled(iv.input_price) ||
+      filled(iv.output_price) ||
+      filled(iv.cache_write_price) ||
+      filled(iv.cache_write_1h_price) ||
+      filled(iv.cache_write_12h_price) ||
+      filled(iv.cache_read_price)
+  )
+})
+
+const unpricedCatalogModels = ref<string[]>([])
+let catalogCheckTimer: ReturnType<typeof setTimeout> | null = null
+let catalogCheckSeq = 0
+
+async function runCatalogPricingCheck() {
+  if (props.entry.billing_mode !== 'token' || hasConfiguredTokenRate.value) {
+    unpricedCatalogModels.value = []
+    return
+  }
+  const models = (props.entry.models || [])
+    .map((m) => m.trim())
+    .filter((m) => Boolean(m && !m.includes('*')))
+  if (models.length === 0 || typeof channelsAPI?.checkModelsPricing !== 'function') {
+    unpricedCatalogModels.value = []
+    return
+  }
+  const seq = ++catalogCheckSeq
+  try {
+    const res = await channelsAPI.checkModelsPricing({
+      models,
+      platform: props.platform || undefined,
+    })
+    if (seq !== catalogCheckSeq) return
+    unpricedCatalogModels.value = res?.unpriced_models || []
+  } catch {
+    // Advisory warning only
+  }
+}
+
+watch(
+  [() => props.entry.billing_mode, () => props.entry.models.join('\n'), hasConfiguredTokenRate, () => props.platform],
+  () => {
+    if (catalogCheckTimer) clearTimeout(catalogCheckTimer)
+    if (props.entry.billing_mode !== 'token' || hasConfiguredTokenRate.value || props.entry.models.length === 0) {
+      catalogCheckSeq += 1
+      unpricedCatalogModels.value = []
+      return
+    }
+    catalogCheckTimer = setTimeout(() => {
+      void runCatalogPricingCheck()
+    }, 250)
+  },
+  { immediate: true }
+)
+
+onUnmounted(() => {
+  catalogCheckSeq += 1
+  if (catalogCheckTimer) clearTimeout(catalogCheckTimer)
+})
 
 function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: string) {
   const multipliers = { ...props.entry.reasoning_effort_multipliers }

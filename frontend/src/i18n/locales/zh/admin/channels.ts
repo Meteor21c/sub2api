@@ -130,6 +130,8 @@ export default {
         modelInputHint: '按回车添加，支持粘贴批量导入',
         billingMode: '计费模式',
         defaultPrices: '默认价格（未命中区间时使用）',
+        unpricedCatalogWarning:
+          '以下模型不在内置价格目录中且当前未填写任何单价，请手动填写价格，否则网关将拒绝转发（HTTP 400）：{models}',
         inputPrice: '输入',
         outputPrice: '输出',
         cacheWritePrice: '缓存写入',

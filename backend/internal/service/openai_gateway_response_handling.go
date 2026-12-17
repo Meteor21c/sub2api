@@ -545,6 +545,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
+			if eventType == "error" {
+				if normalized := openAICompatPayloadWithEventType(data, eventType); normalized != data {
+					data, dataBytes, line = normalized, []byte(normalized), "data: "+normalized
+				}
+			}
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
@@ -1189,11 +1194,17 @@ func (p *openAICompatSSEFrameParser) dispatch() (openAICompatSSEFrame, bool) {
 
 func openAICompatPayloadWithEventType(payload, eventType string) string {
 	eventType = strings.TrimSpace(eventType)
-	if eventType == "" || strings.TrimSpace(payload) == "" || strings.TrimSpace(payload) == "[DONE]" {
+	if strings.TrimSpace(payload) == "" || strings.TrimSpace(payload) == "[DONE]" {
 		return payload
 	}
 	if strings.TrimSpace(gjson.Get(payload, "type").String()) != "" {
 		return payload
+	}
+	if eventType == "" {
+		if !isOpenAIUntypedSSEErrorEnvelope([]byte(payload)) {
+			return payload
+		}
+		eventType = "error"
 	}
 	patched, err := sjson.Set(payload, "type", eventType)
 	if err != nil {
@@ -1206,7 +1217,19 @@ func effectiveOpenAISSEEventType(payload []byte, eventType string) string {
 	if payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String()); payloadType != "" {
 		return payloadType
 	}
-	return strings.TrimSpace(eventType)
+	if eventType = strings.TrimSpace(eventType); eventType == "" && isOpenAIUntypedSSEErrorEnvelope(payload) {
+		return "error"
+	}
+	return eventType
+}
+
+// Compatible upstreams sometimes reuse the HTTP error envelope in SSE without
+// a type or event name. Only recognize a structured top-level error object.
+func isOpenAIUntypedSSEErrorEnvelope(payload []byte) bool {
+	errObject := gjson.GetBytes(payload, "error")
+	return errObject.IsObject() && firstNonEmpty(
+		errObject.Get("message").String(), errObject.Get("code").String(), errObject.Get("type").String(),
+	) != "" && gjson.ValidBytes(payload)
 }
 
 func (s *OpenAIGatewayService) replaceModelInSSELine(line, fromModel, toModel string) string {
@@ -1717,20 +1740,41 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	groupID := getOpenAIGroupIDFromContext(c)
 	ttl := s.openAIWSResponseStickyTTL()
 	logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, store.BindResponseAccount(bindCtx, groupID, responseID, account.ID, ttl))
-	if rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey); ok {
-		if owner, ok := rawOwner.(openAIHTTPResponseOwner); ok && owner.userID > 0 && owner.apiKeyID > 0 {
-			if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, owner.userID, owner.apiKeyID); err != nil {
-				logger.L().Warn(
-					"openai.http_bind_response_owner_failed",
-					zap.Int64("group_id", groupID),
-					zap.Int64("account_id", account.ID),
-					zap.Int64("user_id", owner.userID),
-					zap.Int64("api_key_id", owner.apiKeyID),
-					zap.String("response_id", truncateOpenAIWSLogValue(responseID, openAIWSIDValueMaxLen)),
-					zap.Error(err),
-				)
-			}
-		}
+	s.bindHTTPResponseOwnerFromContext(bindCtx, c, groupID, account.ID, responseID)
+}
+
+func (s *OpenAIGatewayService) bindHTTPResponseOwnerFromContext(ctx context.Context, c *gin.Context, groupID, accountID int64, responseID string) {
+	if s == nil || c == nil {
+		return
+	}
+	responseID = strings.TrimSpace(responseID)
+	if responseID == "" {
+		return
+	}
+	rawOwner, ok := c.Get(openAIHTTPResponseOwnerContextKey)
+	if !ok {
+		return
+	}
+	owner, ok := rawOwner.(openAIHTTPResponseOwner)
+	if !ok || owner.userID <= 0 || owner.apiKeyID <= 0 {
+		return
+	}
+	bindBaseCtx := context.Background()
+	if ctx != nil {
+		bindBaseCtx = context.WithoutCancel(ctx)
+	}
+	bindCtx, cancel := context.WithTimeout(bindBaseCtx, openAIWSStateStoreRedisTimeout)
+	defer cancel()
+	if err := s.BindOpenAIHTTPResponseOwner(bindCtx, groupID, responseID, owner.userID, owner.apiKeyID); err != nil {
+		logger.L().Warn(
+			"openai.http_bind_response_owner_failed",
+			zap.Int64("group_id", groupID),
+			zap.Int64("account_id", accountID),
+			zap.Int64("user_id", owner.userID),
+			zap.Int64("api_key_id", owner.apiKeyID),
+			zap.String("response_id", truncateOpenAIWSLogValue(responseID, openAIWSIDValueMaxLen)),
+			zap.Error(err),
+		)
 	}
 }
 

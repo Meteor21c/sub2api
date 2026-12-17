@@ -63,6 +63,14 @@ describe('AppSidebar header styles', () => {
   })
 })
 
+describe('AppSidebar promotion entries', () => {
+  it('shares the bottom promotion area between MeteorAgent and the shop', () => {
+    expect(componentSource).toContain('<MeteorAgentPromo')
+    expect(componentSource).toContain(':compact="!sidebarCollapsed"')
+    expect(componentSource).toContain('<ShopPromo variant="sidebar" :collapsed="sidebarCollapsed" />')
+  })
+})
+
 describe('AppSidebar subscription feature flag', () => {
   it('gates the My Subscriptions entry behind the subscription public-settings flag', () => {
     expect(componentSource).toContain('const flagSubscription = makeSidebarFlag(FeatureFlags.subscription)')
@@ -81,6 +89,14 @@ describe('AppSidebar subscription feature flag', () => {
   })
 })
 
+describe('AppSidebar channel status and model tests', () => {
+  it('keeps one user entry while preserving the independent admin schedules route', () => {
+    expect(componentSource).toMatch(/path: '\/monitor'[^\n]+featureFlag: flagChannelMonitor/)
+    expect(componentSource).toMatch(/path: '\/model-tests'[^\n]+featureFlag: \(\) => !flagChannelMonitor\(\)/)
+    expect(componentSource).toContain("path: '/admin/model-tests'")
+  })
+})
+
 describe('AppSidebar MCP entry', () => {
   it('uses the MCP logo and shows the entry only when the deployment enables MCP', () => {
     expect(componentSource).toContain("render: () => h(Icon, { name: 'mcp' })")
@@ -88,5 +104,23 @@ describe('AppSidebar MCP entry', () => {
     expect(componentSource).toMatch(/path: '\/settings\/mcp'[^\n]*icon: MCPIcon, featureFlag: flagMCP/)
     expect(componentSource).toMatch(/if \(flagMCP\(\)\) filtered\.push\(\{ path: '\/settings\/mcp'[^\n]*icon: MCPIcon/)
     expect(componentSource).not.toMatch(/path: '\/settings\/mcp'[^\n]*PluginIcon/)
+  })
+})
+
+describe('AppSidebar model plaza entry', () => {
+  it('uses the account layout and feature flag for regular users and administrators', () => {
+    expect(componentSource).toContain("to: { path: '/model-plaza', query: { embedded: '1' } }")
+    expect(componentSource).toContain('const flagModelPlaza = makeSidebarFlag(FeatureFlags.modelPlaza)')
+    expect(componentSource).toContain('featureFlag: flagModelPlaza')
+    expect(componentSource).toContain('modelPlazaNavItem.value,')
+    expect(componentSource).toContain('if (flagModelPlaza()) filtered.push(modelPlazaNavItem.value)')
+  })
+})
+
+describe('AppSidebar retired media entry', () => {
+  it('filters the old video menu from both navigation areas and keeps the Studio entry', () => {
+    expect(componentSource).toMatch(/visibility === 'user'[^\n]+!isLegacyVideoGenerationMenu\(item\)/)
+    expect(componentSource).toMatch(/visibility === 'admin'[^\n]+!isLegacyVideoGenerationMenu\(item\)/)
+    expect(componentSource).toMatch(/path: '\/studio'[^\n]+流星创作台/)
   })
 })

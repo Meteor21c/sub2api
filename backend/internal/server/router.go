@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"log"
+	"os"
 	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -91,6 +93,9 @@ func SetupRouter(
 
 	// 注册路由
 	registerRoutes(r, handlers, jwtAuth, optionalJWTAuth, adminAuth, apiKeyAuth, auditLog, stepUpAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient)
+	if handlers.ModelTest != nil {
+		handlers.ModelTest.Start(r)
+	}
 
 	return r
 }
@@ -130,6 +135,10 @@ func registerRoutes(
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter)
 	routes.RegisterMCPRoutes(v1, h, auditLog, stepUpAuth, settingService, panelRateLimiter, cfg.CORS.AllowedOrigins, redisClient)
 	routes.RegisterMCPOAuthRoutes(r, v1, h, redisClient)
+	if todo := handler.NewTodoOAuth(os.Getenv("METEOR_TODO_REDIRECT_URI"), repository.NewTodoOAuthCache(redisClient), h, apiKeyService); todo != nil {
+		routes.RegisterTodoOAuth(v1, todo, redisClient, jwtAuth, auditLog, settingService, panelRateLimiter)
+		apiKeyAuth = middleware2.WithTodoGrants(apiKeyAuth, todo.Resolve)
+	}
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, settingService, panelRateLimiter, redisClient)
 
