@@ -63,7 +63,7 @@ export default {
   purchase: {
     title: 'Recharge / Subscription',
     description: 'Recharge balance or purchase subscription via the embedded page',
-    rechargeDescription: 'Recharge balance via the embedded page',
+    rechargeDescription: 'Choose an amount and payment method.',
     subscriptionDescription: 'Purchase subscription via the embedded page',
     openInNewTab: 'Open in new tab',
     notEnabledTitle: 'Feature not enabled',

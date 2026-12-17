@@ -89,6 +89,14 @@ describe('AppSidebar subscription feature flag', () => {
   })
 })
 
+describe('AppSidebar channel status and model tests', () => {
+  it('keeps one user entry while preserving the independent admin schedules route', () => {
+    expect(componentSource).toMatch(/path: '\/monitor'[^\n]+featureFlag: flagChannelMonitor/)
+    expect(componentSource).toMatch(/path: '\/model-tests'[^\n]+featureFlag: \(\) => !flagChannelMonitor\(\)/)
+    expect(componentSource).toContain("path: '/admin/model-tests'")
+  })
+})
+
 describe('AppSidebar MCP entry', () => {
   it('uses the MCP logo and shows the entry only when the deployment enables MCP', () => {
     expect(componentSource).toContain("render: () => h(Icon, { name: 'mcp' })")

@@ -20,14 +20,19 @@ type ChannelMonitorV2Handler struct {
 
 type channelMonitorV2GroupAuthorizer interface {
 	GetAvailableGroups(ctx context.Context, userID int64) ([]service.Group, error)
+	GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error)
 }
 
 func NewChannelMonitorV2Handler(svc *service.ChannelMonitorV2Service, apiKeyService *service.APIKeyService) *ChannelMonitorV2Handler {
-	return &ChannelMonitorV2Handler{service: svc, apiKeyService: apiKeyService}
+	h := &ChannelMonitorV2Handler{service: svc}
+	if apiKeyService != nil {
+		h.apiKeyService = apiKeyService
+	}
+	return h
 }
 
 // channelMonitorV2IsAdmin is true when the request already passed admin auth
-// (shared Dimensions/Errors handlers serve both user and admin route groups).
+// (the Dimensions handler serves both user and admin route groups).
 func channelMonitorV2IsAdmin(c *gin.Context) bool {
 	role, ok := middleware.GetUserRoleFromContext(c)
 	return ok && role == service.RoleAdmin
@@ -96,8 +101,8 @@ func (h *ChannelMonitorV2Handler) Models(c *gin.Context)        { h.models(c, fa
 func (h *ChannelMonitorV2Handler) AdminModels(c *gin.Context)   { h.models(c, true) }
 func (h *ChannelMonitorV2Handler) Matrix(c *gin.Context)        { h.matrix(c, false) }
 func (h *ChannelMonitorV2Handler) AdminMatrix(c *gin.Context)   { h.matrix(c, true) }
-func (h *ChannelMonitorV2Handler) Users(c *gin.Context)         { h.users(c, false) }
-func (h *ChannelMonitorV2Handler) AdminUsers(c *gin.Context)    { h.users(c, true) }
+func (h *ChannelMonitorV2Handler) Cards(c *gin.Context)         { h.cards(c, false) }
+func (h *ChannelMonitorV2Handler) AdminCards(c *gin.Context)    { h.cards(c, true) }
 
 func (h *ChannelMonitorV2Handler) snapshot(c *gin.Context, admin bool) {
 	filter, ok := h.parseFilter(c)
@@ -152,16 +157,18 @@ func (h *ChannelMonitorV2Handler) matrix(c *gin.Context, admin bool) {
 	response.Success(c, result)
 }
 
-func (h *ChannelMonitorV2Handler) Errors(c *gin.Context) {
+// Old user dashboards can still request these tabs while refreshing their assets.
+// Do not expose diagnostic data or run the underlying queries on user routes.
+func (h *ChannelMonitorV2Handler) EmptyDiagnostics(c *gin.Context) {
+	response.Success(c, gin.H{"items": []any{}})
+}
+
+func (h *ChannelMonitorV2Handler) AdminErrors(c *gin.Context) {
 	filter, ok := h.parseFilter(c)
 	if !ok {
 		return
 	}
-	admin := channelMonitorV2IsAdmin(c)
-	if !h.scopeFilter(c, &filter, admin) {
-		return
-	}
-	result, err := h.service.ErrorsForViewer(c.Request.Context(), filter, admin)
+	result, err := h.service.ErrorsForViewer(c.Request.Context(), filter, true)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -169,7 +176,7 @@ func (h *ChannelMonitorV2Handler) Errors(c *gin.Context) {
 	response.Success(c, result)
 }
 
-func (h *ChannelMonitorV2Handler) users(c *gin.Context, admin bool) {
+func (h *ChannelMonitorV2Handler) AdminUsers(c *gin.Context) {
 	filter, ok := h.parseFilter(c)
 	if !ok {
 		return
@@ -179,14 +186,47 @@ func (h *ChannelMonitorV2Handler) users(c *gin.Context, admin bool) {
 		response.Error(c, http.StatusUnauthorized, "user not found in context")
 		return
 	}
-	if !h.scopeFilter(c, &filter, admin) {
-		return
-	}
-	result, err := h.service.Users(c.Request.Context(), filter, subject.UserID, admin)
+	result, err := h.service.Users(c.Request.Context(), filter, subject.UserID, true)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
+	response.Success(c, result)
+}
+
+func (h *ChannelMonitorV2Handler) cards(c *gin.Context, admin bool) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "user not found in context")
+		return
+	}
+	// A card request can choose only the window. The server selects all
+	// monitored groups within the authenticated viewer's permissions.
+	filter, err := h.service.ParseFilter(c.Query("range"), nil, nil, nil)
+	if err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	if !h.scopeFilter(c, &filter, admin) {
+		return
+	}
+	ctx := c.Request.Context()
+	// An unavailable price must not take down the status page or be misquoted.
+	var rates map[int64]float64
+	if h.apiKeyService != nil {
+		rates, err = h.apiKeyService.GetUserGroupRates(ctx, subject.UserID)
+		if err != nil {
+			rates = nil
+		} else if rates == nil {
+			rates = map[int64]float64{}
+		}
+	}
+	result, err := h.service.Cards(ctx, filter, rates)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
 	response.Success(c, result)
 }
 

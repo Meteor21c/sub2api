@@ -13,6 +13,8 @@ import { useRoutePrefetch } from '@/composables/useRoutePrefetch'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
 import { resolveRouteDocumentTitle } from './title'
+import { resolveSiteBillingMode } from '@/utils/siteBillingMode'
+import { isChannelMonitorRouteEnabled } from '@/utils/featureFlags'
 
 /**
  * Route definitions with lazy loading
@@ -279,6 +281,11 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/model-tests',
     name: 'ModelTests',
+    beforeEnter: (to) => {
+      if (isChannelMonitorRouteEnabled()) {
+        return { path: '/monitor', query: { view: 'tests', tab: to.query.tab === 'mine' ? 'mine' : undefined }, replace: true }
+      }
+    },
     component: () => import('@/views/user/ModelTestsView.vue'),
     meta: { requiresAuth: true, requiresAdmin: false, title: 'Model tests', titleKey: 'modelTests.title', descriptionKey: 'modelTests.description' }
   },
@@ -551,6 +558,11 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/monitor',
     name: 'ChannelStatus',
+    beforeEnter: (to) => {
+      if (!isChannelMonitorRouteEnabled()) {
+        return { path: '/model-tests', query: { tab: to.query.tab === 'mine' ? 'mine' : undefined }, replace: true }
+      }
+    },
     component: () => import('@/views/user/ChannelStatusView.vue'),
     meta: {
       requiresAuth: true,
@@ -861,14 +873,28 @@ router.beforeEach(async (to, _from, next) => {
     authInitialized = true
   }
 
-  // Set page title
   const appStore = useAppStore()
+  // Static deployments may lack the injected settings. Resolve them before
+  // picking the monitor entry and the billing title on a first navigation.
+  const needsSettings = to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription ||
+    to.name === 'ChannelStatus' || to.name === 'ModelTests'
+  if (needsSettings && authStore.isAuthenticated && !appStore.publicSettingsLoaded) {
+    try {
+      await appStore.fetchPublicSettings()
+    } catch (error) {
+      console.warn('Failed to load public settings in route guard', error)
+    }
+  }
+
+  // Set page title
   const adminSettingsStore = useAdminSettingsStore()
   const customMenuItems = [
     ...(appStore.cachedPublicSettings?.custom_menu_items ?? []),
     ...(authStore.isAdmin ? adminSettingsStore.customMenuItems : []),
   ]
-  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems)
+  document.title = resolveRouteDocumentTitle(to, appStore.siteName, customMenuItems, {
+    billingMode: resolveSiteBillingMode(appStore.cachedPublicSettings),
+  })
 
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
@@ -971,18 +997,6 @@ router.beforeEach(async (to, _from, next) => {
           adminComplianceStore.requireAcknowledgement(err.metadata)
         }
       }
-    }
-  }
-
-
-  // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
-  // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
-  // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
-    try {
-      await appStore.fetchPublicSettings()
-    } catch (error) {
-      console.warn('Failed to load public settings in route guard', error)
     }
   }
 

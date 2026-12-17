@@ -1,5 +1,7 @@
 export default {
   title: '模型实测',
+  loadFailed: '测试记录加载失败，请刷新重试。',
+  keysFailed: 'API Key 列表加载失败，请刷新重试。',
   description: '看看模型的实际表现，也试试你正在使用的模型。',
   schedule: '定时自动测试',
   retention: '所有测试记录保留 24 小时，请及时保存。',

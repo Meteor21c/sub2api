@@ -1,5 +1,7 @@
 export default {
   title: 'Model tests',
+  loadFailed: 'Could not load test results. Refresh to try again.',
+  keysFailed: 'Could not load your API keys. Refresh to try again.',
   description: 'See real model responses and test the models you use.',
   schedule: 'Scheduled tests',
   retention: 'All test records expire after 24 hours. Save anything you need.',

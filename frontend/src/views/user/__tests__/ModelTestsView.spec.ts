@@ -32,8 +32,8 @@ const adminJob: AdminModelTestJob = {
     { account_id: 42, account_name: 'Private final channel', success: true, status_code: 200 }
   ]
 }
-function render() {
-  return mount(ModelTestsView, { global: {
+function render(embedded = false) {
+  return mount(ModelTestsView, { props: { embedded }, global: {
     plugins: [createI18n({ legacy: false, locale: 'zh', messages: { zh } })],
     stubs: { AppLayout: { template: '<main><slot /></main>' }, BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' } }
   } })
@@ -65,6 +65,53 @@ describe('ModelTestsView', () => {
     expect(wrapper.findAll('[role="tab"]')).toHaveLength(2)
     expect(wrapper.text()).not.toContain('上游额度')
     expect(mock.adminJobs).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('embeds scheduled results without a second layout, private requests, or a test submission', async () => {
+    mock.route.path = '/monitor'
+    mock.route.query = { view: 'tests', tab: 'manage' }
+    const wrapper = render(true); await flushPromises()
+    expect(wrapper.find('main').exists()).toBe(false)
+    expect(wrapper.find('[role=tablist]').exists()).toBe(false)
+    expect(wrapper.get('[role=region]').attributes('aria-label')).toBe('自动实测')
+    expect(mock.overview).toHaveBeenCalledTimes(1)
+    expect(mock.keys).not.toHaveBeenCalled()
+    expect(mock.mine).not.toHaveBeenCalled()
+    expect(mock.adminJobs).not.toHaveBeenCalled()
+    expect(mock.submit).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps dense scheduled history in order and balances each row', async () => {
+    mock.route.path = '/monitor'
+    mock.route.query = { view: 'tests' }
+    const jobs = Array.from({ length: 25 }, (_, index) => ({
+      ...job, id: String(index), plan_id: plan.id, source: 'scheduled',
+    }))
+    mock.overview.mockResolvedValue({ plans: [plan], jobs, retention_hours: 24 })
+    const wrapper = render(true); await flushPromises()
+    const history = wrapper.get<HTMLElement>('.test-history')
+    expect(history.element.style.getPropertyValue('--columns')).toBe('13')
+    expect(history.element.style.getPropertyValue('--mobile-columns')).toBe('9')
+    expect(history.findAll('button')).toHaveLength(25)
+    mock.detail.mockResolvedValue(jobs[24])
+    await history.get('button').trigger('click')
+    expect(mock.detail).toHaveBeenCalledWith('24', 'scheduled')
+    wrapper.unmount()
+  })
+
+  it('restores a personal test without a new submission or scheduled data fetch', async () => {
+    mock.route.path = '/monitor'
+    mock.route.query = { view: 'tests', tab: 'mine' }
+    mock.mine.mockResolvedValue([{ ...job, status: 'running' }])
+    const wrapper = render(true); await flushPromises()
+    expect(wrapper.text()).toContain('使用所选 Key')
+    expect(wrapper.text()).toContain('1 项测试正在进行')
+    expect(mock.mine).toHaveBeenCalledTimes(1)
+    expect(mock.keys).toHaveBeenCalledTimes(1)
+    expect(mock.overview).not.toHaveBeenCalled()
+    expect(mock.submit).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

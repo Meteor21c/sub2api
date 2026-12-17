@@ -1,26 +1,34 @@
 <template>
-  <AppLayout>
-    <div class="mx-auto max-w-7xl space-y-6">
-      <div class="flex flex-wrap items-start justify-between gap-4">
+  <component :is="embedded ? 'div' : AppLayout">
+    <div class="space-y-5" :class="{ 'mx-auto max-w-7xl': !embedded }">
+      <div v-if="!embedded" class="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 class="text-2xl font-semibold tracking-tight text-gray-900 dark:text-white">{{ t('modelTests.title') }}</h1>
           <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">{{ t('modelTests.description') }}</p>
         </div>
         <div class="flex items-center gap-2">
           <span class="rounded-full bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-700 dark:bg-primary-500/10 dark:text-primary-300">{{ t('modelTests.schedule') }}</span>
-          <button class="btn btn-secondary" :disabled="loading" :aria-label="t('modelTests.refresh')" @click="load(true)"><Icon name="refresh" size="sm" /></button>
+          <button class="btn btn-secondary" :disabled="loading" :aria-label="t('modelTests.refresh')" @click="refresh"><Icon name="refresh" size="sm" /></button>
         </div>
       </div>
 
-      <div class="flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-dark-900" role="tablist" :aria-label="t('modelTests.title')">
+      <div v-if="!embedded" class="flex flex-wrap gap-1 rounded-xl bg-gray-100 p-1 dark:bg-dark-900" role="tablist" :aria-label="t('modelTests.title')">
         <button v-for="item in tabs" :id="`model-tests-tab-${item.id}`" :key="item.id" role="tab" :aria-selected="tab === item.id" aria-controls="model-tests-panel" class="rounded-lg px-5 py-2.5 text-sm font-medium transition" :class="tab === item.id ? 'bg-white text-gray-900 shadow-sm dark:bg-dark-700 dark:text-white' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'" @click="setTab(item.id)">{{ item.label }}</button>
       </div>
 
-      <div class="flex items-center gap-2 text-xs font-medium text-amber-700 dark:text-amber-300">
-        <Icon name="clock" size="sm" />{{ t('modelTests.retention') }}
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex min-w-0 flex-1 items-center gap-2 text-xs font-medium leading-5 text-amber-700 dark:text-amber-300">
+          <Icon name="clock" size="sm" class="shrink-0" />{{ t('modelTests.retention') }}
+        </div>
+        <div v-if="embedded" class="flex items-center gap-2">
+          <RouterLink v-if="auth.isAdmin" to="/admin/model-tests" class="btn btn-secondary !h-9 !px-3 !text-xs">{{ t('modelTests.manage') }}</RouterLink>
+          <button type="button" class="btn btn-secondary !h-9 !w-9 !rounded-xl !p-0" :disabled="loading" :aria-label="t('modelTests.refresh')" @click="refresh">
+            <Icon name="refresh" size="sm" :class="{ 'motion-safe:animate-spin': loading }" />
+          </button>
+        </div>
       </div>
 
-      <div id="model-tests-panel" role="tabpanel" :aria-labelledby="`model-tests-tab-${tab}`" class="space-y-6">
+      <div id="model-tests-panel" :role="embedded ? 'region' : 'tabpanel'" :aria-label="embedded ? t(tab === 'mine' ? 'modelTests.mine' : 'modelTests.automatic') : undefined" :aria-labelledby="embedded ? undefined : `model-tests-tab-${tab}`" class="space-y-5">
         <template v-if="tab === 'automatic'">
           <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div v-for="stat in stats" :key="stat.label" class="card p-4 sm:p-5">
@@ -29,47 +37,51 @@
               <p class="mt-1 min-h-4 text-xs text-gray-400">{{ stat.hint }}</p>
             </div>
           </div>
-          <div v-if="!overview.plans.length" class="card p-12 text-center">
+          <div v-if="!overviewReady && loading" class="card py-12 text-center text-sm text-gray-500" role="status">{{ t('common.loading') }}</div>
+          <div v-else-if="!overviewReady" class="card py-12 text-center text-sm text-gray-500" role="alert">{{ t('modelTests.loadFailed') }}</div>
+          <div v-else-if="!overview.plans.length" class="card p-12 text-center">
             <Icon name="chart" size="lg" class="mx-auto mb-4 text-primary-500" />
             <h2 class="font-semibold">{{ t('modelTests.noPlans') }}</h2>
             <p class="mt-2 text-sm text-gray-500">{{ t('modelTests.noPlansHint') }}</p>
             <button v-if="auth.isAdmin" class="btn btn-primary mt-5" @click="setTab('manage')">{{ t('modelTests.add') }}</button>
           </div>
-          <section v-for="plan in overview.plans" :key="plan.id" class="card overflow-hidden">
-            <div class="flex flex-wrap items-start justify-between gap-4 border-b border-gray-100 p-5 dark:border-dark-700">
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <h2 class="text-base font-semibold">{{ plan.label }}</h2>
-                  <span class="rounded-md bg-primary-50 px-2 py-1 text-xs text-primary-700 dark:bg-primary-500/10 dark:text-primary-300">{{ kindLabel(plan.test_kind) }}</span>
-                  <span v-if="!plan.enabled" class="text-xs text-gray-400">{{ t('modelTests.paused') }}</span>
+          <div v-else class="grid gap-4 xl:grid-cols-2">
+            <section v-for="plan in overview.plans" :key="plan.id" class="test-plan card flex min-w-0 flex-col overflow-hidden">
+              <div class="flex flex-wrap items-start justify-between gap-4 border-b border-gray-100 p-5 dark:border-dark-700">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h2 class="break-words text-base font-semibold [overflow-wrap:anywhere]">{{ plan.label }}</h2>
+                    <span class="rounded-md bg-primary-50 px-2 py-1 text-xs text-primary-700 dark:bg-primary-500/10 dark:text-primary-300">{{ kindLabel(plan.test_kind) }}</span>
+                    <span v-if="!plan.enabled" class="text-xs text-gray-400">{{ t('modelTests.paused') }}</span>
+                  </div>
+                  <p class="mt-2 break-all font-mono text-xs text-gray-500">{{ plan.model }}</p>
                 </div>
-                <p class="mt-2 break-all font-mono text-xs text-gray-500">{{ plan.model }}</p>
-              </div>
-              <div class="text-right text-xs text-gray-500">
-                <p v-if="plan.enabled" class="mb-2">{{ intervalLabel(plan.interval_minutes) }}</p>
-                <p>{{ t('modelTests.next') }} · {{ plan.enabled ? date(plan.next_run_at) : t('modelTests.paused') }}</p>
-                <p class="mt-2">{{ t('modelTests.latest') }} · {{ date(planJobs(plan.id)[0]?.created_at) }}</p>
-              </div>
-            </div>
-            <div class="space-y-4 p-5">
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <div v-if="planJobs(plan.id)[0]" class="flex flex-wrap items-center gap-3">
-                  <span class="rounded-full px-2.5 py-1 text-xs font-medium" :class="statusClass(planJobs(plan.id)[0]!)">{{ statusLabel(planJobs(plan.id)[0]!) }}</span>
-                  <span class="text-sm text-gray-500">{{ duration(planJobs(plan.id)[0]!.total_ms) }}</span>
-                </div>
-                <span v-else class="text-sm text-gray-400">{{ t('modelTests.waiting') }}</span>
-                <button v-if="planJobs(plan.id)[0]" class="text-sm font-medium text-primary-600 hover:underline dark:text-primary-300" @click="showResult(planJobs(plan.id)[0]!)">{{ t('modelTests.view') }} <span aria-hidden="true">↗</span></button>
-              </div>
-              <div>
-                <div class="mb-2 flex justify-between text-[11px] text-gray-400"><span>{{ t('modelTests.history') }}</span><span>{{ date(now) }}</span></div>
-                <div class="flex min-h-8 gap-1.5" :aria-label="t('modelTests.history')">
-                  <button v-for="job in [...planJobs(plan.id)].reverse()" :key="job.id" class="h-8 min-w-3 max-w-14 flex-1 rounded-md transition hover:-translate-y-0.5 hover:ring-2 hover:ring-primary-400" :class="barClass(job)" :title="`${date(job.created_at)} · ${statusLabel(job)} · ${duration(job.total_ms)}`" :aria-label="`${date(job.created_at)} ${statusLabel(job)}`" @click="showResult(job)" />
-                  <span v-if="!planJobs(plan.id).length" class="h-8 w-full rounded-md bg-gray-100 dark:bg-dark-800" />
+                <div class="test-schedule text-right text-xs text-gray-500 dark:text-dark-300">
+                  <p v-if="plan.enabled" class="mb-2">{{ intervalLabel(plan.interval_minutes) }}</p>
+                  <p>{{ t('modelTests.next') }} · {{ plan.enabled ? date(plan.next_run_at) : t('modelTests.paused') }}</p>
+                  <p class="mt-2">{{ t('modelTests.latest') }} · {{ date(planJobs(plan.id)[0]?.created_at) }}</p>
                 </div>
               </div>
-            </div>
-          </section>
-          <details class="card p-5 text-sm text-gray-500">
+              <div class="mt-auto space-y-4 p-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div v-if="planJobs(plan.id)[0]" class="flex flex-wrap items-center gap-3">
+                    <span class="rounded-full px-2.5 py-1 text-xs font-medium" :class="statusClass(planJobs(plan.id)[0]!)">{{ statusLabel(planJobs(plan.id)[0]!) }}</span>
+                    <span class="text-sm text-gray-500">{{ duration(planJobs(plan.id)[0]!.total_ms) }}</span>
+                  </div>
+                  <span v-else class="text-sm text-gray-400">{{ t('modelTests.waiting') }}</span>
+                  <button v-if="planJobs(plan.id)[0]" class="text-sm font-medium text-primary-600 hover:underline dark:text-primary-300" @click="showResult(planJobs(plan.id)[0]!)">{{ t('modelTests.view') }} <span aria-hidden="true">↗</span></button>
+                </div>
+                <div>
+                  <div class="mb-2 flex justify-between text-[11px] text-gray-400"><span>{{ t('modelTests.history') }}</span><span>{{ date(now) }}</span></div>
+                  <div class="test-history grid min-h-8 gap-1" :style="historyGrid(planJobs(plan.id).length)" :aria-label="t('modelTests.history')">
+                    <button v-for="job in [...planJobs(plan.id)].reverse()" :key="job.id" class="h-8 w-full min-w-0 rounded-md transition hover:-translate-y-0.5 hover:ring-2 hover:ring-primary-400 focus-visible:ring-2 focus-visible:ring-primary-500" :class="barClass(job)" :title="`${date(job.created_at)} · ${statusLabel(job)} · ${duration(job.total_ms)}`" :aria-label="`${date(job.created_at)} ${statusLabel(job)}`" @click="showResult(job)" />
+                    <span v-if="!planJobs(plan.id).length" class="h-8 w-full rounded-md bg-gray-100 dark:bg-dark-800" />
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+          <details class="card p-5 text-sm text-gray-500 dark:text-dark-300">
             <summary class="cursor-pointer font-medium text-gray-700 dark:text-gray-200">{{ t('modelTests.candyPrompt') }} / {{ t('modelTests.pelicanPrompt') }}</summary>
             <p class="mt-4 font-semibold">{{ t('modelTests.candy') }}</p><p class="mt-2 leading-7">{{ QUICK_TEST_PROMPTS.candy }}</p>
             <p class="mt-3 text-xs">{{ t('modelTests.benchmarkHint') }}</p>
@@ -80,18 +92,19 @@
         <template v-else-if="tab === 'mine'">
           <form class="card space-y-5 p-5 sm:p-6" @submit.prevent="submit">
             <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_auto] xl:items-end">
-              <label class="space-y-2 text-sm font-medium"><span>{{ t('modelTests.key') }}</span>
+              <label class="min-w-0 space-y-2 text-sm font-medium"><span>{{ t('modelTests.key') }}</span>
                 <select v-model="keyId" class="input" required :disabled="submitting"><option :value="0" disabled>{{ t('modelTests.selectKey') }}</option><option v-for="key in keys" :key="key.id" :value="key.id">{{ key.name }}{{ key.group_name ? ` · ${key.group_name}` : '' }}</option></select>
               </label>
-              <label class="space-y-2 text-sm font-medium"><span>{{ t('modelTests.model') }}</span>
+              <label class="min-w-0 space-y-2 text-sm font-medium"><span>{{ t('modelTests.model') }}</span>
                 <select v-model="model" class="input" required :disabled="!keyId || modelsLoading || submitting"><option value="" disabled>{{ modelsLoading ? t('modelTests.loadingModels') : t('modelTests.selectModel') }}</option><option v-for="name in models" :key="name" :value="name">{{ name }}</option></select>
               </label>
-              <label class="space-y-2 text-sm font-medium"><span>{{ t('modelTests.kind') }}</span>
+              <label class="min-w-0 space-y-2 text-sm font-medium"><span>{{ t('modelTests.kind') }}</span>
                 <select v-model="kind" class="input" :disabled="submitting"><option value="pelican">{{ t('modelTests.pelican') }}</option><option value="candy">{{ t('modelTests.candy') }}</option></select>
               </label>
               <button class="btn btn-primary justify-center" type="submit" :disabled="!keyId || !model || submitting || pendingCount >= 2"><Icon name="play" size="sm" />{{ submitting ? t('modelTests.submitting') : t('modelTests.start') }}</button>
             </div>
-            <p v-if="!keys.length" class="text-sm text-amber-700 dark:text-amber-300">{{ t('modelTests.noKeys') }} <RouterLink to="/keys" class="underline">{{ t('modelTests.createKey') }}</RouterLink></p>
+            <p v-if="!keysReady && !keysLoading" class="text-sm text-amber-700 dark:text-amber-300" role="alert">{{ t('modelTests.keysFailed') }}</p>
+            <p v-else-if="keysReady && !keysLoading && !keys.length" class="text-sm text-amber-700 dark:text-amber-300">{{ t('modelTests.noKeys') }} <RouterLink to="/keys" class="underline">{{ t('modelTests.createKey') }}</RouterLink></p>
             <p v-else-if="keyId && !modelsLoading && !models.length" class="text-xs text-amber-700">{{ t('modelTests.noModels') }}</p>
             <div class="rounded-xl bg-primary-50/60 p-4 text-sm dark:bg-primary-500/5">
               <p class="font-medium text-primary-800 dark:text-primary-200">{{ t('modelTests.billed') }}</p>
@@ -99,10 +112,12 @@
             </div>
           </form>
           <p v-if="pendingCount" class="flex items-center gap-2 text-sm text-primary-600 dark:text-primary-300" role="status"><span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" />{{ t('modelTests.pending', { count: pendingCount }) }}</p>
-          <div v-if="!mine.length" class="card p-12 text-center"><h2 class="font-semibold">{{ t('modelTests.noMine') }}</h2><p class="mt-2 text-sm text-gray-500">{{ t('modelTests.noMineHint') }}</p></div>
+          <div v-if="!mineReady && loading" class="card py-12 text-center text-sm text-gray-500" role="status">{{ t('common.loading') }}</div>
+          <div v-else-if="!mineReady" class="card py-12 text-center text-sm text-gray-500" role="alert">{{ t('modelTests.loadFailed') }}</div>
+          <div v-else-if="!mine.length" class="card p-12 text-center"><h2 class="font-semibold">{{ t('modelTests.noMine') }}</h2><p class="mt-2 text-sm text-gray-500">{{ t('modelTests.noMineHint') }}</p></div>
           <div v-else class="card divide-y divide-gray-100 overflow-hidden dark:divide-dark-700">
             <button v-for="job in mine" :key="job.id" class="flex w-full flex-wrap items-center justify-between gap-4 px-5 py-4 text-left transition hover:bg-gray-50 dark:hover:bg-dark-800/60" @click="showResult(job)">
-              <div class="min-w-0 flex-1"><p class="font-medium">{{ kindLabel(job.test_kind) }} <span class="ml-2 text-xs font-normal text-gray-400">{{ job.label }}</span></p><p class="mt-1 break-all font-mono text-xs text-gray-500">{{ job.model }}</p><p class="mt-2 text-xs text-gray-400">{{ date(job.created_at) }} · {{ duration(job.total_ms) }}</p></div>
+              <div class="min-w-0 flex-1"><p class="font-medium">{{ kindLabel(job.test_kind) }} <span class="ml-2 break-words text-xs font-normal text-gray-400 [overflow-wrap:anywhere]">{{ job.label }}</span></p><p class="mt-1 break-all font-mono text-xs text-gray-500">{{ job.model }}</p><p class="mt-2 text-xs text-gray-400">{{ date(job.created_at) }} · {{ duration(job.total_ms) }}</p></div>
               <span class="rounded-full px-3 py-1.5 text-xs font-medium" :class="statusClass(job)">{{ statusLabel(job) }}</span>
               <Icon name="chevronRight" size="sm" class="text-gray-400" />
             </button>
@@ -178,7 +193,7 @@
     <BaseDialog :show="Boolean(deleteTarget)" :title="t('modelTests.remove')" width="narrow" @close="deleteTarget = null"><p class="text-sm">{{ t('modelTests.removeConfirm') }}</p><template #footer><button class="btn btn-secondary" @click="deleteTarget = null">{{ t('modelTests.cancel') }}</button><button class="btn btn-danger" :disabled="planBusy" @click="removePlan">{{ t('modelTests.remove') }}</button></template></BaseDialog>
     <BaseDialog :show="Boolean(deleteJobTarget) && auth.isAdmin" :title="t('modelTests.deleteResult')" width="narrow" @close="!actionBusy && (deleteJobTarget = null)"><p class="text-sm leading-7">{{ t('modelTests.deleteResultConfirm') }}</p><template #footer><button class="btn btn-secondary" :disabled="actionBusy" @click="deleteJobTarget = null">{{ t('modelTests.cancel') }}</button><button class="btn btn-danger" :disabled="actionBusy" data-testid="confirm-delete-result" @click="removeJob">{{ t('modelTests.deleteResult') }}</button></template></BaseDialog>
     <BaseDialog :show="Boolean(runTarget) && auth.isAdmin" :title="t(runTarget?.type === 'job' ? 'modelTests.retry' : 'modelTests.runNow')" width="narrow" @close="!actionBusy && (runTarget = null)"><p class="text-sm leading-7">{{ t(runTarget?.type === 'job' ? 'modelTests.retryConfirm' : 'modelTests.runConfirm') }}</p><p class="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-6 text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">{{ t('modelTests.runCostHint') }}</p><template #footer><button class="btn btn-secondary" :disabled="actionBusy" @click="runTarget = null">{{ t('modelTests.cancel') }}</button><button class="btn btn-primary" :disabled="actionBusy" data-testid="confirm-run-test" @click="runTest">{{ t(runTarget?.type === 'job' ? 'modelTests.retry' : 'modelTests.runNow') }}</button></template></BaseDialog>
-  </AppLayout>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -195,6 +210,7 @@ import { prepareSvgPreview, QUICK_TEST_PROMPTS } from '@/utils/availabilityQuick
 import { getCatalog } from '@/api/admin/availability'
 import { modelTestsAPI, type AdminModelTestJob, type ModelTestJob, type ModelTestKind, type ModelTestPlan, type ModelTestPlanInput, type ModelTestOverview, type ModelTestKey, type ModelTestGroup } from '@/api/modelTests'
 
+const props = defineProps<{ embedded?: boolean }>()
 const { t } = useI18n()
 const auth = useAuthStore()
 const app = useAppStore()
@@ -207,8 +223,12 @@ const overview = ref<ModelTestOverview>({ plans: [], jobs: [], retention_hours: 
 const mine = ref<ModelTestJob[]>([])
 const adminJobs = ref<AdminModelTestJob[]>([])
 const keys = ref<ModelTestKey[]>([])
+const keysLoading = ref(false)
+const keysReady = ref(false)
 const groups = ref<ModelTestGroup[]>([])
 const loading = ref(false)
+const overviewReady = ref(false)
+const mineReady = ref(false)
 const keyId = ref(0)
 const model = ref('')
 const models = ref<string[]>([])
@@ -247,7 +267,23 @@ let submission: { signature: string; id: string } | null = null
 
 const pendingCount = computed(() => mine.value.filter(j => j.status === 'queued' || j.status === 'running').length)
 const svgPreview = computed(() => selected.value?.test_kind === 'pelican' && selected.value.content ? prepareSvgPreview(selected.value.content) : null)
-const planJobs = (id: number) => overview.value.jobs.filter(job => job.plan_id === id)
+const jobsByPlan = computed(() => {
+  const grouped = new Map<number, ModelTestJob[]>()
+  for (const job of overview.value.jobs) {
+    if (job.plan_id == null) continue
+    const list = grouped.get(job.plan_id) ?? []
+    list.push(job)
+    grouped.set(job.plan_id, list)
+  }
+  return grouped
+})
+const planJobs = (id: number) => jobsByPlan.value.get(id) ?? []
+
+function historyGrid(count: number) {
+  // Balance dense schedules across equal-width rows, including the final row.
+  const columns = (limit: number) => Math.max(1, Math.ceil(count / Math.max(1, Math.ceil(count / limit))))
+  return { '--columns': columns(24), '--mobile-columns': columns(12) }
+}
 function intervalLabel(minutes = defaultPlanForm.interval_minutes) {
   return minutes % 60 === 0
     ? t('modelTests.everyHours', { count: minutes / 60 })
@@ -289,9 +325,20 @@ function notifyError(error: unknown) { app.showError(extractApiErrorMessage(erro
 function setTab(value: Tab) {
   tab.value = value
   void router.replace(value === 'manage' ? '/admin/model-tests' : { path: '/model-tests', query: value === 'mine' ? { tab: 'mine' } : {} })
+}
+watch(() => route.fullPath, () => {
+  if (props.embedded && (route.path !== '/monitor' || route.query.view !== 'tests')) return
+  tab.value = route.path.startsWith('/admin/') ? 'manage' : route.query.tab === 'mine' ? 'mine' : 'automatic'
+})
+watch(tab, () => {
+  closeResult()
+  refresh()
+})
+
+function refresh() {
+  if (tab.value === 'mine') void loadKeys()
   void load(true)
 }
-watch(() => route.fullPath, () => { tab.value = route.path.startsWith('/admin/') ? 'manage' : route.query.tab === 'mine' ? 'mine' : 'automatic' })
 
 async function load(showError = false) {
   if (disposed) return
@@ -299,12 +346,21 @@ async function load(showError = false) {
   loading.value = true
   try {
     const includeAdmin = auth.isAdmin && (tab.value === 'manage' || resultAdmin.value)
-    const results = await Promise.allSettled([modelTestsAPI.overview(), modelTestsAPI.mine(), includeAdmin ? modelTestsAPI.adminJobs() : Promise.resolve(null)])
-    if (disposed) return
-    if (results[0].status === 'fulfilled') overview.value = results[0].value
-    else if (showError) notifyError(results[0].reason)
-    if (results[1].status === 'fulfilled') mine.value = results[1].value
-    else if (showError) notifyError(results[1].reason)
+    const currentTab = tab.value
+    const results = await Promise.allSettled([
+      currentTab !== 'mine' ? modelTestsAPI.overview() : Promise.resolve(null),
+      currentTab === 'mine' ? modelTestsAPI.mine() : Promise.resolve(null),
+      includeAdmin ? modelTestsAPI.adminJobs() : Promise.resolve(null),
+    ])
+    if (disposed || currentTab !== tab.value) return
+    if (results[0].status === 'fulfilled' && results[0].value) {
+      overview.value = results[0].value
+      overviewReady.value = true
+    } else if (results[0].status === 'rejected' && showError) notifyError(results[0].reason)
+    if (results[1].status === 'fulfilled' && results[1].value) {
+      mine.value = results[1].value
+      mineReady.value = true
+    } else if (results[1].status === 'rejected' && showError) notifyError(results[1].reason)
     const adminResult = results[2]
     if (adminResult.status === 'fulfilled' && adminResult.value) adminJobs.value = adminResult.value
     else if (adminResult?.status === 'rejected' && showError) notifyError(adminResult.reason)
@@ -324,13 +380,23 @@ async function load(showError = false) {
   }
 }
 async function loadKeys() {
-  try { keys.value = await modelTestsAPI.keys() } catch (error) { notifyError(error) }
+  if (keysLoading.value || disposed) return
+  keysLoading.value = true
+  try {
+    const available = await modelTestsAPI.keys()
+    if (disposed) return
+    keys.value = available
+    keysReady.value = true
+    if (keyId.value && !available.some(key => key.id === keyId.value)) keyId.value = 0
+  } catch (error) {
+    if (!disposed && tab.value === 'mine') notifyError(error)
+  } finally { keysLoading.value = false }
 }
 watch(keyId, async id => {
   const version = ++modelVersion
   model.value = ''; models.value = []
+  modelsLoading.value = Boolean(id)
   if (!id) return
-  modelsLoading.value = true
   try {
     const names = await modelTestsAPI.models(id)
     if (version === modelVersion && !disposed) { models.value = names; model.value = names[0] ?? '' }
@@ -435,9 +501,30 @@ async function runTest() {
   finally { actionBusy.value = false }
 }
 function visibilityChanged() { if (!document.hidden) void load() }
+const fastPoll = computed(() => tab.value === 'mine'
+  ? pendingCount.value > 0
+  : tab.value === 'manage' && auth.isAdmin && adminJobs.value.some(isActiveJob))
 function schedulePoll() {
-  poll = setTimeout(async () => { if (!document.hidden) await load(); if (!disposed) schedulePoll() }, pendingCount.value || (auth.isAdmin && tab.value === 'manage' && adminJobs.value.some(isActiveJob)) ? 4000 : 20000)
+  clearTimeout(poll)
+  if (disposed) return
+  poll = setTimeout(async () => {
+    if (!document.hidden) await load()
+    schedulePoll()
+  }, fastPoll.value ? 4000 : 20000)
 }
-onMounted(() => { void load(true); void loadKeys(); schedulePoll(); document.addEventListener('visibilitychange', visibilityChanged) })
+watch(fastPoll, schedulePoll)
+onMounted(() => { refresh(); schedulePoll(); document.addEventListener('visibilitychange', visibilityChanged) })
 onUnmounted(() => { disposed = true; detailVersion++; modelVersion++; planModelVersion++; clearTimeout(poll); document.removeEventListener('visibilitychange', visibilityChanged) })
 </script>
+
+<style scoped>
+.test-plan { container-type: inline-size; }
+.test-history { grid-template-columns: repeat(var(--columns), minmax(0, 3.5rem)); }
+.test-history:has(> span) { display: block; }
+.test-history > span { display: block; }
+@container (max-width: 420px) {
+  .test-history { grid-template-columns: repeat(var(--mobile-columns), minmax(0, 3.5rem)); }
+  .test-schedule { @apply flex w-full flex-wrap gap-x-4 gap-y-1 text-left leading-5; }
+  .test-schedule p { margin: 0; }
+}
+</style>

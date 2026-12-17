@@ -30,13 +30,12 @@ export default {
           defaultIntervalHint: 'V1 only: default interval for new monitors (overridable per monitor). Range 15 – 3600 seconds.',
           hideThroughput: 'Hide throughput rates from users (RPM / TPM)',
           hideThroughputHint:
-            'When on, the user Channel Monitor page and user APIs omit RPM and TPM so fleet volume cannot be reverse-estimated from rates × window. Admins still see full metrics. Error rates, latency, and cache rates remain visible.',
+            'Status cards omit throughput. Enable this to hide RPM and TPM in legacy user APIs as well.',
           showQuota: 'Show channel usage/balance to users',
           showQuotaHint:
             'When on, quota-mode channel monitors expose the linked account usage windows/balance on the user Channel Status page. Disabled by default; admins always see it.',
-          hideUserRanking: 'Hide user ranking from users',
-          hideUserRankingHint:
-            'When on, the user Channel Monitor V2 page hides the user ranking tab and the user API returns no ranking rows. Admins still see the ranking.',
+          hideUserRanking: 'User rankings and error breakdown',
+          hideUserRankingHint: 'Only administrators can open these reports in Channel Status → Detailed analysis.',
         },
         availableChannels: {
           title: 'Available Channels',

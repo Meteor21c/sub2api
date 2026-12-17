@@ -4,7 +4,7 @@ import { PURCHASE_ROUTE_NAME, resolveDocumentTitle, resolveRouteDocumentTitle, r
 // 语言包在测试环境是懒加载的，这里只提供本文件用到的几个 key，其余原样返回 key（触发 meta.title 回退）。
 vi.mock('@/i18n', () => {
   const messages: Record<string, string> = {
-    'nav.recharge': '充值',
+    'nav.recharge': '余额充值',
     'nav.subscribe': '订阅',
     'nav.buySubscription': '充值/订阅',
   }
@@ -107,7 +107,7 @@ describe('resolveRouteDocumentTitle 站点类型', () => {
 
   it('仅充值时 document.title 不再带「订阅」', () => {
     const title = resolveRouteDocumentTitle(purchaseRoute, 'EzouAPI', [], { billingMode: 'recharge_only' })
-    expect(title).toBe('充值 - EzouAPI')
+    expect(title).toBe('余额充值 - EzouAPI')
   })
 
   it('仅订阅时 document.title 只剩「订阅」', () => {
