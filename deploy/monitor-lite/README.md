@@ -9,6 +9,12 @@ read-only and does not call a model.
 
 ## Access
 
+- To enable the single ohlaoAPI wallet, mount the read-only secret
+  `/run/secrets/upstream_ohlao_api_key` (or set `UPSTREAM_OHLAO_API_KEY`).
+  Leave it unset to omit the wallet. The monitor reads the decimal `balance`
+  and `unit` from `https://api.ohlaoai.com/v1/usage`. Map the cn and fast
+  endpoints and the three corresponding /v1 base URLs to this same wallet
+  in the main service's `BUSINESS_MONITOR_ALIASES_JSON`. No model is called.
 - `MONITOR_SNAPSHOT_TOKEN`: new private service bearer, supplied by protected env
   or `/run/secrets/monitor_snapshot_token`. Missing token fails closed (503).
 - `/api/snapshot` and `/api/newapi/snapshot` require that Bearer (401 otherwise).

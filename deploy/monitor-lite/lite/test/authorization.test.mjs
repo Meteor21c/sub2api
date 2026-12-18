@@ -17,10 +17,11 @@ test("snapshot bearer rejects missing, malformed, query and empty configuration"
   assert.equal(snapshotAuthorized(`bearer ${credential}`, credential), true);
 });
 
-async function launch(t, token) {
+async function launch(t, token, fixture = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(UPSTREAM_|SMTP_|ALERT_)/.test(name)));
-  const child = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
-    env: { ...env, HOST: "127.0.0.1", PORT: "0", MONITOR_SNAPSHOT_TOKEN: token, ALERT_CRON_TOKEN: "fixture-private-alert-token" },
+  const preload = fixture.UPSTREAM_OHLAO_API_KEY ? ["--import", new URL("./ohlao-fixture.mjs", import.meta.url).href] : [];
+  const child = spawn(process.execPath, [...preload, fileURLToPath(new URL("../server.mjs", import.meta.url))], {
+    env: { ...env, ...fixture, HOST: "127.0.0.1", PORT: "0", MONITOR_SNAPSHOT_TOKEN: token, ALERT_CRON_TOKEN: "fixture-private-alert-token" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(async () => { if (child.exitCode === null) { child.kill("SIGTERM"); await once(child, "exit"); } });
@@ -52,6 +53,7 @@ test("HTTP monitor never returns financial data without service bearer; owner br
   assert.equal(response.headers.get("vary"), "Authorization");
   const snapshot = await response.json();
   assert.equal(snapshot.accounts.length, 8);
+  assert.ok(!snapshot.accounts.some((account) => account.id === "ohlao"));
   assert.ok(snapshot.accounts.some((account) => account.id === "u-gateway"));
   assert.ok(!snapshot.accounts.some((account) => account.id === "opr-tokents"));
   assert.ok(snapshot.accounts.every((account) => account.status === "waiting"));
@@ -78,6 +80,31 @@ test("HTTP monitor never returns financial data without service bearer; owner br
     assert.equal((await fetch(origin + path, { method: "POST" })).status, 401);
   }
   assert.equal((await fetch(origin + "/healthz")).status, 200);
+});
+
+test("ohlaoAPI uses one authenticated wallet, never quota or a leaked error", async (t) => {
+  for (const [body, status, balance] of [
+    [{ isValid: true, unit: "USD", balance: 101.98616721, remaining: 20 }, "ready", 101.98616721],
+    [{ balance: "0", unit: "USD" }, "low", 0],
+    [{ balance: null, remaining: 200 }, "error", null],
+    [{ balance: 123, isValid: false }, "error", null],
+    [{ success: false, message: "fixture-upstream-key" }, "error", null],
+  ]) {
+    const origin = await launch(t, credential, {
+      UPSTREAM_OHLAO_API_KEY: "fixture-upstream-key", FIXTURE_WALLET: JSON.stringify(body),
+    });
+    const response = await fetch(origin + "/api/snapshot", { headers: { Authorization: `Bearer ${credential}` } });
+    const snapshot = await response.json();
+    const matches = snapshot.accounts.filter((account) => account.id === "ohlao");
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0].name, "ohlaoAPI");
+    assert.equal(matches[0].baseUrl, "https://api.ohlaoai.com");
+    assert.equal(matches[0].currency, "$");
+    assert.equal(matches[0].status, status);
+    assert.equal(matches[0].balance, balance);
+    assert.equal(snapshot.summary.totalBalance, balance ?? 0);
+    assert.ok(!JSON.stringify(snapshot).includes("fixture-upstream-key"));
+  }
 });
 
 test("snapshot authentication fails closed when operator forgot token", async (t) => {

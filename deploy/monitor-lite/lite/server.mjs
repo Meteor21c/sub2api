@@ -24,12 +24,13 @@ const UPSTREAMS = [
   { id: "otok-api", name: "OtokAPI", baseUrl: "https://otokapi.com", adapter: "wallet", tokenEnv: "UPSTREAM_OTOK_API_KEY" },
   { id: "max-api", name: "max_api", baseUrl: "https://ai.max66.xyz", adapter: "wallet", tokenEnv: "UPSTREAM_MAX_API_KEY" },
   { id: "viapi", name: "Viapi", baseUrl: "https://api.viapi.cc", adapter: "wallet", tokenEnv: "UPSTREAM_VIAPI_API_KEY" },
-  { id: "hc-atom", name: "HC-ATOM 视频", baseUrl: "https://api-aigc.fzyinghe.com", adapter: "signed-business", tokenEnv: "UPSTREAM_HC_ATOM_BUSINESS_API_KEY", userIdEnv: "UPSTREAM_HC_ATOM_USER_ID", currency: "¥" },
+  { id: "ohlao", name: "ohlaoAPI", baseUrl: "https://api.ohlaoai.com", adapter: "wallet", tokenEnv: "UPSTREAM_OHLAO_API_KEY", usageOnly: true, optional: true },
+  { id: "hc-atom", name: "HC-ATOM 视频", baseUrl: "https://api-aigc.fzyinghe.com", adapter: "signed-business", tokenEnv: "UPSTREAM_HC_ATOM_BUSINESS_API_KEY", userIdEnv: "UPSTREAM_HC_ATOM_USER_ID", currency: "¥", optional: true },
 ].filter((definition) => (
-  definition.id !== "hc-atom"
+  !definition.optional
   || Boolean(
-    String(process.env.UPSTREAM_HC_ATOM_BUSINESS_API_KEY || "").trim()
-    && String(process.env.UPSTREAM_HC_ATOM_USER_ID || "").trim()
+    String(process.env[definition.tokenEnv] || "").trim()
+    && (!definition.userIdEnv || String(process.env[definition.userIdEnv] || "").trim())
   )
 ));
 
@@ -169,6 +170,20 @@ async function readWalletBalance(definition, token) {
       headers,
     );
     const data = quotaData(payload);
+    // A usage-only wallet reports decimal currency amounts directly. Never
+    // substitute a key quota, or divide it by a guessed credits-per-unit rate.
+    if (definition.usageOnly) {
+      const amount = data.balance;
+      if (data.isValid === false || (typeof amount !== "number" && typeof amount !== "string")
+          || !String(amount).trim() || !Number.isFinite(Number(amount))) {
+        throw new Error("无有效钱包余额");
+      }
+      return {
+        balance: Number(amount),
+        currency: normalizedCurrency(data.unit || data.currency || "$"),
+        planName: "账户余额",
+      };
+    }
     const wallet = asRecord(data.wallet);
     const quota = asRecord(data.quota);
     const balance = finiteValue(data.balance, data.remaining, wallet.balance, quota.remaining);
@@ -180,6 +195,8 @@ async function readWalletBalance(definition, token) {
       };
     }
   } catch (error) {
+    // Do not forward upstream error text (which may echo credentials) to alerts.
+    if (definition.usageOnly) throw new Error("钱包余额查询失败");
     primaryError = error;
     // Some compatible providers expose only the account self endpoint.
   }
