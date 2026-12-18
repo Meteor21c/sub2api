@@ -58,7 +58,6 @@ type todoKeys interface {
 	GetAvailableGroups(context.Context, int64) ([]service.Group, error)
 	List(context.Context, int64, pagination.PaginationParams, service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error)
 	GetByID(context.Context, int64) (*service.APIKey, error)
-	Create(context.Context, int64, service.CreateAPIKeyRequest) (*service.APIKey, error)
 }
 type TodoOAuth struct {
 	redirect string
@@ -98,13 +97,16 @@ type todoRequest struct {
 	GroupID      int64  `json:"group_id"`
 	Model        string `json:"model"`
 	KeyID        int64  `json:"key_id"`
-	Create       bool   `json:"create_key"`
-	Approved     *bool  `json:"approved"`
+	Create       bool   `json:"create_key"` // Reject obsolete requests and unredeemed create-key codes.
+	// The earlier standalone page sent share_limits automatically whenever
+	// it saw limits. Only the new, separate unchecked consent can opt in.
+	ShareKeyUsage bool  `json:"share_key_usage"`
+	Approved      *bool `json:"approved"`
 }
 type todoGrant struct {
 	UID, Version, GroupID, KeyID int64
 	Group, Model                 string
-	Create                       bool
+	Create, ShareKeyUsage        bool
 }
 type todoCode struct {
 	Grant               todoGrant
@@ -182,6 +184,15 @@ func (h *TodoOAuth) Options(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
+	if req.GroupID < 0 {
+		response.BadRequest(c, "Group unavailable")
+		return
+	}
+	existing, keys, err := h.existingKeys(ctx, u.ID, req.GroupID)
+	if err != nil {
+		response.InternalError(c, "Billing options unavailable")
+		return
+	}
 	if req.GroupID == 0 {
 		groups, err := h.groups(ctx, u.ID)
 		if err != nil {
@@ -190,9 +201,15 @@ func (h *TodoOAuth) Options(c *gin.Context) {
 		}
 		choices := []todoChoice{}
 		for _, g := range groups {
-			choices = append(choices, todoChoice{g.ID, g.Name})
+			if existing[g.ID] {
+				choices = append(choices, todoChoice{g.ID, g.Name})
+			}
 		}
-		response.Success(c, gin.H{"groups": choices})
+		response.Success(c, gin.H{"groups": choices, "existingOnly": true})
+		return
+	}
+	if len(keys) == 0 {
+		response.Success(c, gin.H{"models": []string{}, "keys": keys})
 		return
 	}
 	_, models, err := h.choice(ctx, u.ID, req.GroupID)
@@ -200,24 +217,10 @@ func (h *TodoOAuth) Options(c *gin.Context) {
 		response.BadRequest(c, "Group unavailable")
 		return
 	}
-	keys, _, err := h.keys.List(ctx, u.ID, pagination.PaginationParams{Page: 1, PageSize: 1000, SortBy: "created_at", SortOrder: "desc"}, service.APIKeyListFilters{Status: service.StatusActive, GroupID: &req.GroupID})
-	if err != nil {
-		response.InternalError(c, "Billing options unavailable")
-		return
-	}
-	choices := []todoChoice{}
-	for i := range keys {
-		if todoKeyOK(&keys[i], u.ID, req.GroupID) {
-			choices = append(choices, todoChoice{keys[i].ID, keys[i].Name})
-		}
-	}
-	response.Success(c, gin.H{"models": models, "keys": choices})
+	response.Success(c, gin.H{"models": models, "keys": keys})
 }
 
 func (h *TodoOAuth) verify(ctx context.Context, g todoGrant) (*service.APIKey, error) {
-	if g.Create && g.KeyID == 0 {
-		return nil, nil
-	}
 	if g.KeyID <= 0 || g.Create {
 		return nil, errTodoGrant
 	}
@@ -250,7 +253,10 @@ func (h *TodoOAuth) Decide(c *gin.Context) {
 			response.BadRequest(c, "Select a current group and text model")
 			return
 		}
-		grant := todoGrant{UID: u.ID, Version: u.TokenVersion, GroupID: group.ID, Group: group.Name, Model: req.Model, KeyID: req.KeyID, Create: req.Create}
+		grant := todoGrant{
+			UID: u.ID, Version: u.TokenVersion, GroupID: group.ID, Group: group.Name,
+			Model: req.Model, KeyID: req.KeyID, Create: req.Create, ShareKeyUsage: req.ShareKeyUsage,
+		}
 		if _, err = h.verify(ctx, grant); err != nil {
 			response.BadRequest(c, "Select an active key for this group")
 			return
@@ -298,19 +304,10 @@ func (h *TodoOAuth) Token(c *gin.Context) {
 		return
 	}
 	g.Group = group.Name
-	if _, err = h.verify(ctx, g); err != nil {
+	key, err := h.verify(ctx, g)
+	if err != nil {
 		todoFailure(c)
 		return
-	}
-	if g.Create {
-		days := int(todoTTL / (24 * time.Hour))
-		key, err := h.keys.Create(ctx, g.UID, service.CreateAPIKeyRequest{Name: "流星日程", GroupID: &g.GroupID, ExpiresInDays: &days})
-		if err != nil || !todoKeyOK(key, g.UID, g.GroupID) {
-			todoFailure(c)
-			return
-		}
-		g.KeyID = key.ID
-		g.Create = false
 	}
 	token := "mtodo_" + todoRandom()
 	saved, _ := json.Marshal(g)
@@ -318,7 +315,19 @@ func (h *TodoOAuth) Token(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "temporarily_unavailable"})
 		return
 	}
-	c.JSON(200, gin.H{"access_token": token, "token_type": "Bearer", "scope": todoScope, "expires_in": int(todoTTL.Seconds()), "group": g.Group, "group_id": g.GroupID, "model": g.Model})
+	out := g.details(key)
+	out["access_token"], out["token_type"], out["scope"], out["expires_in"] = token, "Bearer", todoScope, int(todoTTL.Seconds())
+	c.JSON(200, out)
+}
+
+// Old grants never disclosed key usage. Only new consents may share the
+// selected key's spending limits, without granting account management access.
+func (g todoGrant) details(key *service.APIKey) gin.H {
+	out := gin.H{"group": g.Group, "group_id": g.GroupID, "model": g.Model}
+	if g.ShareKeyUsage {
+		out["limits"] = todoLimits(key)
+	}
+	return out
 }
 
 func (h *TodoOAuth) lookup(ctx context.Context, token string) (todoGrant, *service.APIKey, error) {
@@ -359,7 +368,7 @@ func (h *TodoOAuth) Status(c *gin.Context) {
 		c.Status(401)
 		return
 	}
-	g, _, err := h.lookup(c.Request.Context(), token)
+	g, key, err := h.lookup(c.Request.Context(), token)
 	if err != nil && !errors.Is(err, errTodoGrant) {
 		c.Status(503)
 		return
@@ -368,7 +377,7 @@ func (h *TodoOAuth) Status(c *gin.Context) {
 		c.Status(401)
 		return
 	}
-	c.JSON(200, gin.H{"group": g.Group, "group_id": g.GroupID, "model": g.Model})
+	c.JSON(200, g.details(key))
 }
 func (h *TodoOAuth) Revoke(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")

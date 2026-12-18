@@ -58,8 +58,14 @@
         </div>
         <p v-if="preview" class="muted">本机演示使用示例分组，不会调用真实模型或产生费用。</p>
         <div v-else-if="selected" class="terms muted">
-          <p><strong>流星 API 账号承担模型费用。</strong>日程可使用所选模型<template v-if="selected.limits">，并查看这把密钥的消费上限和用量</template>。日程无法读取密钥内容。</p>
+          <p><strong>流星 API 账号承担模型费用。</strong>日程可使用所选模型，无法读取密钥内容。</p>
           <p>智能录入会发送文字、日期、分类和提醒偏好。助手与简报另行确认。授权最长 90 天，随时可解除。</p>
+          <label v-if="selected.limits && models.length" class="usage-consent">
+            <input v-model="shareKeyUsage" type="checkbox" :disabled="busy" autocomplete="off" />
+            <span>允许日程查看此密钥的限额、用量和重置时间
+              <small>可选，含其他应用使用这把密钥的消费。</small>
+            </span>
+          </label>
         </div>
         <p class="muted destination">返回 <strong>{{ origin }}</strong></p>
         <div v-if="error" class="error" role="alert">
@@ -95,6 +101,8 @@ const groupID = ref(0)
 const keyID = ref(0)
 const model = ref('')
 const changeKey = ref(false)
+const shareKeyUsage = ref(false)
+watch([groupID, keyID], () => { shareKeyUsage.value = false }, { flush: 'sync' })
 const selected = computed(() => keys.value.find(k => k.id === keyID.value))
 const origin = ref('')
 const preview = computed(() => location.hostname === '127.0.0.1' && origin.value.startsWith('127.0.0.1:'))
@@ -129,6 +137,7 @@ function readRequest() {
 
 async function load() {
   const id = ++generation
+  shareKeyUsage.value = false
   loading.value = true
   busy.value = valid.value = false
   error.value = ''
@@ -199,7 +208,8 @@ async function decide(approved: boolean) {
   try {
     const { data } = await apiClient.post<{ redirect_uri: string }>('/user/todo/decision', {
       ...request, approved,
-      ...(approved ? { group_id: groupID.value, model: model.value, key_id: keyID.value, ...(selected.value?.limits ? { share_limits: true } : {}) } : {})
+      ...(approved ? { group_id: groupID.value, model: model.value, key_id: keyID.value } : {}),
+      ...(approved && shareKeyUsage.value && selected.value?.limits && !preview.value ? { share_key_usage: true } : {})
     })
     if (id !== generation) return
     const target = new URL(data.redirect_uri)
@@ -236,6 +246,9 @@ select{width:100%;min-width:0;color:var(--ink);border:1px solid var(--line);back
 strong{color:var(--ink);font-weight:600}
 .key-line button,.empty button{font-size:13px;min-height:28px;margin-block:-4px}
 .terms{display:grid;gap:6px}
+.usage-consent{grid-template-columns:18px 1fr;gap:10px;align-items:start;padding:12px;margin-top:5px;border:1px solid var(--line);border-radius:12px;color:var(--ink);cursor:pointer}
+.usage-consent input{width:17px;height:17px;margin:2px 0 0;accent-color:var(--link);cursor:pointer}
+.usage-consent small{display:block;margin-top:2px;font-size:12px;font-weight:400;color:var(--soft)}
 .destination{border-top:1px solid var(--line);padding-top:12px}
 .empty{font-size:14px}
 button{color:var(--link);font-size:15px;font-weight:550;cursor:pointer}

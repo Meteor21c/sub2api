@@ -35,8 +35,15 @@ type todoTestKeys struct {
 func (k *todoTestKeys) GetAvailableGroups(context.Context, int64) ([]service.Group, error) {
 	return append([]service.Group(nil), k.groups...), nil
 }
-func (k *todoTestKeys) List(context.Context, int64, pagination.PaginationParams, service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
-	return k.keys, nil, nil
+func (k *todoTestKeys) List(_ context.Context, _ int64, params pagination.PaginationParams, _ service.APIKeyListFilters) ([]service.APIKey, *pagination.PaginationResult, error) {
+	if k.unavailable {
+		return nil, nil, errors.New("temporary backend failure")
+	}
+	// Deliberately do not filter here. The authorization boundary must
+	// still exclude foreign, disabled, expired and ungrouped records.
+	first := min(params.Offset(), len(k.keys))
+	last := min(first+params.Limit(), len(k.keys))
+	return k.keys[first:last], &pagination.PaginationResult{Pages: (len(k.keys) + params.Limit() - 1) / params.Limit()}, nil
 }
 func (k *todoTestKeys) GetByID(_ context.Context, id int64) (*service.APIKey, error) {
 	if k.unavailable {
@@ -146,8 +153,8 @@ func TestTodoOAuthFlow(t *testing.T) {
 	f := todoSetup(t)
 	noGroup := f.req
 	noGroup.GroupID = 0
-	require.JSONEq(t, `{"groups":[{"id":5,"name":"个人"}]}`, todoData(t, f.call(f.Options, noGroup, 200)))
-	require.JSONEq(t, `{"keys":[{"id":22,"name":"常用"}],"models":["text-1","text-2"]}`, todoData(t, f.call(f.Options, f.req, 200)))
+	require.JSONEq(t, `{"existingOnly":true,"groups":[{"id":5,"name":"个人"}]}`, todoData(t, f.call(f.Options, noGroup, 200)))
+	require.JSONEq(t, `{"keys":[{"id":22,"name":"常用","limits":[]}],"models":["text-1","text-2"]}`, todoData(t, f.call(f.Options, f.req, 200)))
 	token := f.issue()
 	require.JSONEq(t, `{"group":"个人","group_id":5,"model":"text-1"}`, f.call(f.Status, token, 200))
 	key, model, err := f.Resolve(t.Context(), token)
@@ -221,11 +228,19 @@ func TestTodoOAuthBoundaries(t *testing.T) {
 	f.billing.keys = nil
 	f.req.KeyID = 0
 	f.req.Create = true
-	p := f.code()
+	f.call(f.Decide, f.req, 400)
+	require.Empty(t, f.redis.Keys())
+	// A pending code from an old build cannot create a new key either.
+	code := todoRandom()
+	raw, err := json.Marshal(todoCode{
+		Grant:     todoGrant{UID: 7, Version: 13, GroupID: 5, Model: "text-1", Create: true},
+		Challenge: f.req.Challenge, Redirect: f.redirect,
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.cache.Save(t.Context(), todoCacheKey("code", code), raw, todoCodeTTL))
+	params := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {todoClient}, "redirect_uri": {f.redirect}, "code_verifier": {f.verifier}}
+	f.call(f.Token, params, 400)
 	require.Zero(t, f.billing.created)
-	f.call(f.Token, p, 200)
-	f.call(f.Token, p, 400)
-	require.Equal(t, 1, f.billing.created)
 }
 func TestTodoOAuthRegistrationAndModels(t *testing.T) {
 	require.True(t, ValidTodoCallback(todoTestTarget))
@@ -253,4 +268,124 @@ func TestTodoOAuthTemporaryFailuresAreRetryable(t *testing.T) {
 	f.call(f.Status, token, 200)
 	f.billing.keys = nil
 	f.call(f.Status, token, 401)
+}
+
+func TestTodoOAuthOnlyOwnedGroupsWithUsableKeys(t *testing.T) {
+	f := todoSetup(t)
+	empty, old, later := int64(15), int64(16), int64(17)
+	for _, id := range []int64{empty, old, later} {
+		f.billing.groups = append(f.billing.groups, service.Group{ID: id, Name: "Other", Status: service.StatusActive})
+	}
+	past := time.Now().Add(-time.Hour)
+	f.billing.keys = append(f.billing.keys,
+		service.APIKey{ID: 30, UserID: 7, Status: service.StatusActive},
+		service.APIKey{ID: 31, UserID: 7, GroupID: &old, ExpiresAt: &past, Status: service.StatusActive},
+		service.APIKey{ID: 32, UserID: 8, GroupID: &empty, Status: service.StatusActive})
+	f.billing.keys = append(f.billing.keys, make([]service.APIKey, 1000)...)
+	f.billing.keys = append(f.billing.keys, service.APIKey{ID: 34, UserID: 7, GroupID: &later, Name: "Personal", Status: service.StatusActive})
+	calls := 0
+	f.models = func(_ context.Context, g *service.Group) ([]string, error) {
+		calls++
+		require.Equal(t, later, g.ID)
+		return []string{"personal-model"}, nil
+	}
+	req := f.req
+	req.GroupID = 0
+	require.JSONEq(t, `{"existingOnly":true,"groups":[{"id":5,"name":"个人"},{"id":17,"name":"Other"}]}`, todoData(t, f.call(f.Options, req, 200)))
+	req.GroupID = empty
+	require.JSONEq(t, `{"models":[],"keys":[]}`, todoData(t, f.call(f.Options, req, 200)))
+	req.GroupID = 6
+	f.call(f.Options, req, 400)
+	require.Zero(t, calls)
+	req.GroupID = later
+	require.JSONEq(t, `{"models":["personal-model"],"keys":[{"id":34,"name":"Personal","limits":[]}]}`, todoData(t, f.call(f.Options, req, 200)))
+	require.Equal(t, 1, calls)
+	f.billing.unavailable = true
+	f.call(f.Options, req, 500)
+	f.billing.unavailable = false
+	f.billing.keys = nil
+	req.GroupID = 0
+	require.JSONEq(t, `{"existingOnly":true,"groups":[]}`, todoData(t, f.call(f.Options, req, 200)))
+}
+
+func TestTodoOAuthLegacyPageAndGrantCannotOptIntoKeyUsage(t *testing.T) {
+	f := todoSetup(t)
+	f.billing.keys[0].Quota = 5
+	// An already open page sends share_limits even though it has no checkbox.
+	raw, err := json.Marshal(f.req)
+	require.NoError(t, err)
+	var req map[string]any
+	require.NoError(t, json.Unmarshal(raw, &req))
+	delete(req, "share_key_usage")
+	req["share_limits"] = true
+	var decision struct {
+		Redirect string `json:"redirect_uri"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(todoData(t, f.call(f.Decide, req, 200))), &decision))
+	dest, err := url.Parse(decision.Redirect)
+	require.NoError(t, err)
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {dest.Query().Get("code")},
+		"client_id": {todoClient}, "redirect_uri": {f.redirect}, "code_verifier": {f.verifier},
+		"share_key_usage": {"true"}}
+	payload := f.call(f.Token, form, 200)
+	require.NotContains(t, payload, "limits")
+	var exchanged struct {
+		Token string `json:"access_token"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(payload), &exchanged))
+	require.NotContains(t, f.call(f.Status, exchanged.Token, 200), "limits")
+	old := "mtodo_" + todoRandom()
+	legacy := []byte(`{"UID":7,"Version":13,"GroupID":5,"KeyID":22,"Model":"text-1","ShareLimits":true}`)
+	require.NoError(t, f.cache.Save(t.Context(), todoCacheKey("grant", old), legacy, todoTTL))
+	require.NotContains(t, f.call(f.Status, old, 200), "limits")
+}
+
+func TestTodoOAuthKeyLimitsArePrivateAndCurrent(t *testing.T) {
+	f := todoSetup(t)
+	k := &f.billing.keys[0]
+	now := time.Now().UTC().Truncate(time.Second)
+	active, expired, expiry := now.Add(-time.Hour), now.Add(-25*time.Hour), now.Add(48*time.Hour)
+	k.Quota, k.QuotaUsed = 8, 0.00125
+	k.RateLimit5h, k.Usage5h, k.Window5hStart = 2, 0.25, &active
+	k.RateLimit1d, k.Usage1d, k.Window1dStart = 3, 2.5, &expired
+	k.RateLimit7d, k.Usage7d = 4, 3.5
+	k.ExpiresAt = &expiry
+	k.IPWhitelist = []string{"192.0.2.1"}
+	expected := []todoLimit{
+		{Period: "total", Limit: 8, Used: 0.00125},
+		{Period: "5h", Limit: 2, Used: 0.25, ResetAt: new(active.Add(5 * time.Hour))},
+		{Period: "1d", Limit: 3}, {Period: "7d", Limit: 4},
+	}
+	options := todoData(t, f.call(f.Options, f.req, 200))
+	require.NotContains(t, options, "192.0.2.1")
+	require.NotContains(t, options, "other")
+	var choices struct{ Keys []todoKeyChoice }
+	require.NoError(t, json.Unmarshal([]byte(options), &choices))
+	require.Len(t, choices.Keys, 1)
+	require.True(t, choices.Keys[0].Restricted)
+	require.Equal(t, expected, choices.Keys[0].Limits)
+	previous := f.issue()
+	require.NotContains(t, f.call(f.Status, previous, 200), "limits")
+	f.req.ShareKeyUsage = true
+	var data struct {
+		Token  string      `json:"access_token"`
+		Limits []todoLimit `json:"limits"`
+	}
+	raw := f.call(f.Token, f.code(), 200)
+	require.NoError(t, json.Unmarshal([]byte(raw), &data))
+	require.Equal(t, expected, data.Limits)
+	for _, field := range []string{"常用", "key_id", "restricted", "192.0.2.1", "expiresAt"} {
+		require.NotContains(t, raw, field)
+	}
+	k.QuotaUsed = 1
+	expected[0].Used = 1
+	status := f.call(f.Status, data.Token, 200)
+	require.NotContains(t, status, "常用")
+	require.NotContains(t, status, "key_id")
+	require.NoError(t, json.Unmarshal([]byte(status), &data))
+	require.Equal(t, expected, data.Limits)
+	require.NotContains(t, f.call(f.Status, previous, 200), "limits")
+	f.call(f.Revoke, url.Values{"token": {data.Token}}, 200)
+	f.call(f.Status, data.Token, 401)
+	require.NotContains(t, f.call(f.Status, previous, 200), "limits")
 }
