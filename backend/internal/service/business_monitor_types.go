@@ -71,6 +71,7 @@ type BusinessMonitorWallet struct {
 	RequestCount                   int64                      `json:"request_count"`
 	Partial                        bool                       `json:"partial"`
 	BalanceComplete                bool                       `json:"balance_complete"`
+	BalanceMoved                   bool                       `json:"balance_moved,omitempty"`
 }
 
 // Retain the standard usage basis and the probe used by each daily estimate.

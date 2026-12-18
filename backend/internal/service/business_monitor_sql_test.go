@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -218,6 +219,71 @@ INSERT INTO accounts(id,name,credentials,extra) VALUES(1,'test supplier','{"base
 		*report.Summary.Estimate.GrossProfit != .625 || report.Summary.Estimate.CoveredRequests != 2 ||
 		report.Wallets[0].RequestCount != 5 || report.Wallets[0].Deviation != nil || report.Summary.Revenue != 15 {
 		t.Fatalf("tests must affect covered cost once without customer activity: %+v", report)
+	}
+	t.Run("only show linked or financially active wallets", func(t *testing.T) {
+		testBusinessMonitorWalletSync(t, ctx, s, db)
+	})
+}
+
+func testBusinessMonitorWalletSync(t *testing.T, ctx context.Context, s *BusinessMonitorService, db *sql.DB) {
+	t.Helper()
+	today := businessDay(time.Now())
+	old := today.AddDate(0, 0, -3)
+	// Include an obsolete sample attached to a currently existing account,
+	// an unlinked idle balance, and a real change without a midnight baseline.
+	_, err := db.ExecContext(ctx, `INSERT INTO accounts(id,name,credentials,extra)
+		VALUES(101,'old monitor','{"base_url":"https://retired.test"}','{}'),
+		(102,'relay','{"base_url":"https://alt.example.test/v1"}','{}');
+		INSERT INTO business_monitor_samples(wallet_key,base_url,name,balance,status,observed_at)
+		SELECT url,url,label,amount,'ready',at FROM (VALUES
+			('https://retired.test','old',10,now()-interval '5 days'),
+			('https://standalone.test','standalone',10,now()),
+			('https://new.test','new wallet',55,now()),
+			('https://movement.test','movement',9,now()),
+			('https://movement.test','movement',8,now())
+		) x(url,label,amount,at)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.aliases["https://alt.example.test/v1"] = "https://new.test"
+	if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_credit_overrides(wallet_key,day,amount)
+		VALUES ('https://corrected.test',$1,0)`, today.Format("2006-01-02")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Report(ctx, "day", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]BusinessMonitorWallet{}
+	for _, w := range r.Wallets {
+		seen[w.Key] = w
+	}
+	if len(seen) != 4 || seen["https://supplier.example.test"].RequestCount != 5 ||
+		!seen["https://movement.test"].BalanceMoved || seen["https://corrected.test"].CreditOverride == nil ||
+		!slices.Equal(seen["https://new.test"].AccountIDs, []int64{102}) || r.Summary.Revenue != 15 {
+		t.Fatalf("wrong live roster or amounts: %+v", r)
+	}
+	// Former archives contained empty rows. Suppress them on read only.
+	date := old.Format("2006-01-02")
+	for _, w := range []BusinessMonitorWallet{
+		{Key: "retired", Partial: true, CostVersion: businessCostVersion},
+		{Key: "historic", RequestCount: 1, Revenue: 7, CostVersion: businessCostVersion},
+	} {
+		raw, err := json.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO business_monitor_daily(day,wallet_key,payload) VALUES($1,$2,$3)`, date, w.Key, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err = s.Report(ctx, "day", date)
+	if err != nil || len(r.Wallets) != 1 || r.Wallets[0].Key != "historic" || r.Summary.Revenue != 7 {
+		t.Fatalf("wrong archive: %+v %v", r, err)
+	}
+	var rows int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM business_monitor_daily WHERE day=$1", date).Scan(&rows); err != nil || rows != 2 {
+		t.Fatalf("archives were changed: %d %v", rows, err)
 	}
 }
 

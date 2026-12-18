@@ -73,7 +73,7 @@
         <section class="card overflow-hidden">
           <div class="border-b border-gray-100 px-5 py-5 dark:border-dark-600">
             <h2 class="text-lg font-semibold">渠道经营明细</h2>
-            <p class="mt-2 text-sm leading-6 text-gray-500 dark:text-gray-400">相同钱包合并统计，成本与毛利按已覆盖用量估算。</p>
+            <p class="mt-2 text-sm leading-6 text-gray-500 dark:text-gray-400">同一钱包合并统计。未关联渠道且暂无收支的钱包可在「上游余额」查看。</p>
           </div>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-base">
@@ -97,7 +97,7 @@
                   <tr><td colspan="7" class="px-5 pb-4 text-sm leading-6 text-gray-500 dark:text-gray-400"><div class="flex flex-wrap gap-x-5 gap-y-1"><span>余额采样 {{ businessTime(wallet.start_sample_at) }} → {{ businessTime(wallet.last_sample_at) }}</span><span>{{ rateText(wallet.rate_status) }}</span></div></td></tr>
                   <tr v-if="wallet.cost_basis?.length"><td colspan="7" class="px-5 pb-4 text-sm leading-6 text-gray-500 dark:text-gray-400"><details><summary class="cursor-pointer">查看倍率和采样详情</summary><p v-for="message in wallet.messages || []" :key="message" class="mt-1">{{ message }}</p><p v-for="rate in walletProbeRates(wallet)" :key="rate" class="mt-1">{{ rate }}</p></details></td></tr>
                 </template>
-                <tr v-if="!report.wallets?.length"><td colspan="7" class="p-10 text-center text-gray-500">尚无渠道用量或余额采样，首次后台采集后会自动显示。</td></tr>
+                <tr v-if="!report.wallets?.length"><td colspan="7" class="p-10 text-center text-gray-500">本期暂无关联渠道或收支记录。</td></tr>
               </tbody>
             </table>
           </div>

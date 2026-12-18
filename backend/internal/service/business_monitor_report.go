@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -200,18 +201,32 @@ func (s *BusinessMonitorService) buildDay(ctx context.Context, day, until time.T
 		}
 		return w, a
 	}
-	// Latest metadata is bounded by the number of wallets, not request volume.
-	meta, err := s.db.QueryContext(ctx, `SELECT DISTINCT ON(wallet_key) wallet_key,name FROM business_monitor_samples ORDER BY wallet_key,observed_at DESC`)
+	// A sample from another day must not recreate a retired wallet or insert
+	// a new one into an earlier report. Usage, tests and manual adjustments
+	// can still introduce a wallet even if there were no samples that day.
+	meta, err := s.db.QueryContext(ctx, `WITH sampled AS (
+		SELECT DISTINCT ON (wallet_key) wallet_key, name,
+			MIN(balance) OVER w IS DISTINCT FROM MAX(balance) OVER w AS moved
+		FROM business_monitor_samples
+		WHERE observed_at >= $1 AND observed_at < $2
+		WINDOW w AS (PARTITION BY wallet_key)
+		ORDER BY wallet_key, observed_at DESC, id DESC
+	), adjusted AS (
+		SELECT wallet_key FROM business_monitor_credit_overrides WHERE day=$3
+	)
+	SELECT wallet_key, COALESCE(sampled.name,wallet_key), COALESCE(sampled.moved,false)
+	FROM sampled FULL JOIN adjusted USING (wallet_key)`, day, until, day.In(businessLocation).Format("2006-01-02"))
 	if err != nil {
 		return nil, err
 	}
 	for meta.Next() {
 		var key, name string
-		if err := meta.Scan(&key, &name); err != nil {
+		var moved bool
+		if err := meta.Scan(&key, &name, &moved); err != nil {
 			_ = meta.Close()
 			return nil, err
 		}
-		get(key, name)
+		get(key, name).BalanceMoved = moved
 	}
 	err = meta.Err()
 	_ = meta.Close()
@@ -499,6 +514,25 @@ func (s *BusinessMonitorService) maintainDaily(ctx context.Context) error {
 	return nil
 }
 
+// Idle wallets without a linked channel belong in the live balance panel.
+// Keep financial evidence, including zero-valued corrections and movement
+// between incomplete day boundaries. This also handles older archived rows.
+func businessWalletInReport(w *BusinessMonitorWallet) bool {
+	if len(w.AccountIDs) > 0 || w.RequestCount != 0 || len(w.CostBasis) > 0 ||
+		w.TestCosts != (BusinessMonitorTestCosts{}) || w.Revenue != 0 || w.SubscriptionUsage != 0 ||
+		w.ExcludedMediaRequests != 0 || w.ExcludedMediaRevenue != 0 || w.ExcludedMediaSubscriptionUsage != 0 ||
+		w.Credits != 0 || w.InferredCredits != 0 || w.CreditOverride != nil || w.CreditNote != "" ||
+		w.BalanceMoved || w.Status == "loss" || w.Status == "overspend" {
+		return true
+	}
+	for _, amount := range []*float64{w.ExpectedCost, w.SubscriptionExpectedCost, w.GrossProfit, w.BalanceCost, w.ObservedProfit, w.Deviation} {
+		if amount != nil && *amount != 0 {
+			return true
+		}
+	}
+	return w.BalanceStart != nil && w.BalanceEnd != nil && *w.BalanceStart != *w.BalanceEnd
+}
+
 func (s *BusinessMonitorService) Report(ctx context.Context, period, date string) (*BusinessMonitorReport, error) {
 	now := time.Now()
 	start, end, err := businessPeriod(period, date, now)
@@ -574,6 +608,11 @@ func (s *BusinessMonitorService) Report(ctx context.Context, period, date string
 			complete = false
 			continue
 		}
+		// Filter before summing both live and archived days. An obsolete empty
+		// row must not make an otherwise complete period look partial.
+		wallets = slices.DeleteFunc(wallets, func(w BusinessMonitorWallet) bool {
+			return !businessWalletInReport(&w)
+		})
 		summary := businessSummarize(wallets)
 		report.Daily = append(report.Daily, BusinessMonitorDaily{TestCosts: summary.TestCosts, Estimate: summary.Estimate, Date: key, Revenue: summary.Revenue, SubscriptionUsage: summary.SubscriptionUsage, ExcludedMediaRevenue: summary.ExcludedMediaRevenue, ExcludedMediaRequests: summary.ExcludedMediaRequests, ExpectedCost: summary.ExpectedCost, GrossProfit: summary.GrossProfit, BalanceCost: summary.BalanceCost, ObservedProfit: summary.ObservedProfit, Partial: summary.Partial})
 		for _, w := range wallets {
@@ -689,6 +728,11 @@ func businessSummarize(wallets []BusinessMonitorWallet) BusinessMonitorSummary {
 }
 
 func businessMergeWallet(to *BusinessMonitorWallet, from BusinessMonitorWallet) {
+	// A channel can be added or removed during the selected period.
+	to.AccountIDs = append(to.AccountIDs, from.AccountIDs...)
+	slices.Sort(to.AccountIDs)
+	to.AccountIDs = slices.Compact(to.AccountIDs)
+	to.BalanceMoved = to.BalanceMoved || from.BalanceMoved
 	estimate := businessWalletEstimate(*to)
 	businessMergeEstimate(&estimate, businessWalletEstimate(from))
 	to.Estimate = &estimate

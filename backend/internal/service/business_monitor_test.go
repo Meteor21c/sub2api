@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,34 @@ import (
 )
 
 func businessTestFloat(value float64) *float64 { return &value }
+
+func TestBusinessMonitorFiltersOnlyDetachedIdleWallets(t *testing.T) {
+	zero, ten := businessTestFloat(0), businessTestFloat(10)
+	for _, w := range []BusinessMonitorWallet{
+		{Name: "stale", Status: "partial", Partial: true, ExpectedCost: zero, GrossProfit: zero, Tolerance: businessTestFloat(.2)},
+		{Name: "balance only", BalanceStart: ten, BalanceEnd: ten, BalanceCost: zero, ObservedProfit: zero, Deviation: zero},
+		{Name: "first sample", BalanceEnd: ten, Partial: true},
+	} {
+		if businessWalletInReport(&w) {
+			t.Errorf("idle wallet should only appear in the balance panel: %+v", w)
+		}
+	}
+	for _, w := range []BusinessMonitorWallet{
+		{AccountIDs: []int64{17}}, {RequestCount: 1}, {Revenue: 1}, {SubscriptionUsage: 1},
+		{TestCosts: BusinessMonitorTestCosts{Runs: 1}}, {CostBasis: []BusinessMonitorCostBasis{{AccountID: 3}}},
+		{Credits: 1}, {InferredCredits: 1}, {CreditOverride: zero}, {BalanceMoved: true},
+		{BalanceStart: ten, BalanceEnd: zero}, {BalanceCost: ten}, {Status: "loss"}, {Status: "overspend"},
+	} {
+		if !businessWalletInReport(&w) {
+			t.Errorf("lost channel or financial activity: %+v", w)
+		}
+	}
+	a := BusinessMonitorWallet{AccountIDs: []int64{2, 4}}
+	businessMergeWallet(&a, BusinessMonitorWallet{AccountIDs: []int64{1, 4}, BalanceMoved: true})
+	if !slices.Equal(a.AccountIDs, []int64{1, 2, 4}) || !a.BalanceMoved {
+		t.Fatalf("incorrect period roster: %+v", a)
+	}
+}
 
 func TestBusinessMonitorURLAndAliases(t *testing.T) {
 	if got := businessNormalizeURL("https://user:secret@API.Example.com/v1/?private=yes#fragment"); got != "https://api.example.com/v1" {
