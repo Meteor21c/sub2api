@@ -50,9 +50,9 @@ func TestFZYVideoExtendedSnapshotSurvivesReserveGetAndReconcile(t *testing.T) {
 			var saved service.FZYVideoPriceSnapshot
 			require.NoError(t, json.Unmarshal([]byte(captured.value), &saved))
 			require.Equal(t, price, saved)
-			columns := []string{"id", "user_id", "api_key_id", "account_id", "task_id", "model", "scene_code", "scene_name", "currency", "official_per_million", "discount_rate", "markup_rate", "sale_per_million", "hold_amount", "actual_amount", "output_tokens", "status", "created_at", "billing_mode", "official_per_second", "sale_per_second", "duration_seconds", "resolution", "price_snapshot", "estimated_surcharge_amount"}
+			columns := []string{"id", "user_id", "api_key_id", "account_id", "task_id", "model", "scene_code", "scene_name", "currency", "official_per_million", "discount_rate", "markup_rate", "sale_per_million", "hold_amount", "actual_amount", "output_tokens", "status", "created_at", "billing_mode", "official_per_second", "sale_per_second", "duration_seconds", "resolution", "price_snapshot", "estimated_surcharge_amount", "missing_usage_since"}
 			rows := func() *sqlmock.Rows {
-				return sqlmock.NewRows(columns).AddRow(job.ID, job.UserID, job.APIKeyID, job.AccountID, "provider-task", name, price.SceneCode, price.SceneName, price.Currency, price.OfficialPerMillion, price.DiscountRate, price.MarkupRate, price.SalePerMillion, job.HoldAmount, 0, 0, "pending", time.Now(), price.BillingMode, price.OfficialPerSecond, price.SalePerSecond, job.DurationSeconds, price.Resolution, captured.value, job.EstimatedSurchargeAmount)
+				return sqlmock.NewRows(columns).AddRow(job.ID, job.UserID, job.APIKeyID, job.AccountID, "provider-task", name, price.SceneCode, price.SceneName, price.Currency, price.OfficialPerMillion, price.DiscountRate, price.MarkupRate, price.SalePerMillion, job.HoldAmount, 0, 0, "pending", time.Now(), price.BillingMode, price.OfficialPerSecond, price.SalePerSecond, job.DurationSeconds, price.Resolution, captured.value, job.EstimatedSurchargeAmount, nil)
 			}
 			mock.ExpectQuery(`SELECT id,user_id,api_key_id,account_id,task_id,model`).WithArgs("provider-task", job.UserID, job.APIKeyID, job.AccountID).WillReturnRows(rows())
 			loaded, err := repo.GetFZYVideoByTask(context.Background(), "provider-task", job.UserID, job.APIKeyID, job.AccountID)
@@ -129,7 +129,7 @@ func TestFZYVideoFailedTaskReleasesHoldOnce(t *testing.T) {
 	repo := &usageBillingRepository{db: db}
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT user_id,hold_amount,status`).WithArgs("reservation-2").
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "hold_amount", "status"}).AddRow(42, 0.2, "pending"))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "hold_amount", "status", "completed_without_usage"}).AddRow(42, 0.2, "pending", false))
 	mock.ExpectExec(`UPDATE users SET balance=balance\+`).WithArgs(0.2, int64(42)).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE fzy_video_billing_jobs SET status='released'`).WithArgs("reservation-2").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -138,7 +138,7 @@ func TestFZYVideoFailedTaskReleasesHoldOnce(t *testing.T) {
 	require.True(t, released)
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT user_id,hold_amount,status`).WithArgs("reservation-2").
-		WillReturnRows(sqlmock.NewRows([]string{"user_id", "hold_amount", "status"}).AddRow(42, 0.2, "released"))
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "hold_amount", "status", "completed_without_usage"}).AddRow(42, 0.2, "released", false))
 	mock.ExpectRollback()
 	released, err = repo.ReleaseFZYVideo(ctx, "reservation-2")
 	require.NoError(t, err)

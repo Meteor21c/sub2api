@@ -30,7 +30,14 @@ type FZYVideoBillingJob struct {
 	DurationSeconds          int
 	EstimatedSurchargeAmount float64
 	CreatedAt                time.Time
+	MissingUsageSince        *time.Time
 	Estimate                 FZYVideoEstimate
+}
+
+// Zero checks means another observer already handled this observation.
+type FZYVideoUsageUpdate struct {
+	Checks       int
+	ManualReview bool
 }
 
 func (j *FZYVideoBillingJob) PricingPreview() map[string]any {
@@ -98,7 +105,8 @@ type FZYVideoBillingRepository interface {
 	GetFZYVideoByTask(ctx context.Context, taskID string, userID, apiKeyID, accountID int64) (*FZYVideoBillingJob, error)
 	SettleFZYVideo(ctx context.Context, id string, outputTokens int, amount float64, cmd *UsageBillingCommand) (*UsageBillingApplyResult, error)
 	ListPendingFZYVideos(ctx context.Context, limit int) ([]*FZYVideoBillingJob, error)
-	TouchFZYVideo(ctx context.Context, id string) error
+	ClaimFZYVideoCheck(ctx context.Context, id string) (bool, error)
+	DeferFZYVideoUsage(ctx context.Context, id string) (FZYVideoUsageUpdate, error)
 	ListStaleFZYReservations(ctx context.Context, limit int) ([]*FZYVideoBillingJob, error)
 	LoadFZYVideoAPIKey(ctx context.Context, id int64) (*APIKey, error)
 }

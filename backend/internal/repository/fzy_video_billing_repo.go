@@ -93,11 +93,15 @@ func (r *usageBillingRepository) ReleaseFZYVideo(ctx context.Context, id string)
 	var userID int64
 	var hold float64
 	var status string
-	err = tx.QueryRowContext(ctx, `SELECT user_id,hold_amount,status FROM fzy_video_billing_jobs WHERE id=$1 FOR UPDATE`, id).Scan(&userID, &hold, &status)
+	var completedWithoutUsage bool
+	err = tx.QueryRowContext(ctx, `SELECT user_id,hold_amount,status,missing_usage_since IS NOT NULL
+		FROM fzy_video_billing_jobs WHERE id=$1 FOR UPDATE`, id).Scan(&userID, &hold, &status, &completedWithoutUsage)
 	if err != nil {
 		return false, err
 	}
-	if status == "released" || status == "settled" {
+	// A later expired/failed download cannot reverse an observed completion.
+	// Recheck under the row lock even if the caller loaded an older pending job.
+	if status == "released" || status == "settled" || status == "manual_review" || completedWithoutUsage {
 		return false, nil
 	}
 	if status != "reserved" && status != "pending" {
@@ -130,7 +134,7 @@ func (r *usageBillingRepository) GetFZYVideoByTask(ctx context.Context, taskID s
 	var snapshot []byte
 	err := r.db.QueryRowContext(ctx, `SELECT id,user_id,api_key_id,account_id,task_id,model,
 		scene_code,scene_name,currency,official_per_million,discount_rate,markup_rate,
-		sale_per_million,hold_amount,COALESCE(actual_amount,0),COALESCE(output_tokens,0),status,created_at,billing_mode,official_per_second,sale_per_second,duration_seconds,resolution,price_snapshot,estimated_surcharge_amount
+		sale_per_million,hold_amount,COALESCE(actual_amount,0),COALESCE(output_tokens,0),status,created_at,billing_mode,official_per_second,sale_per_second,duration_seconds,resolution,price_snapshot,estimated_surcharge_amount,missing_usage_since
 		FROM fzy_video_billing_jobs WHERE task_id=$1 AND user_id=$2 AND api_key_id=$3 AND account_id=$4`,
 		taskID, userID, apiKeyID, accountID).Scan(
 		&job.ID, &job.UserID, &job.APIKeyID, &job.AccountID, &job.TaskID,
@@ -139,7 +143,7 @@ func (r *usageBillingRepository) GetFZYVideoByTask(ctx context.Context, taskID s
 		&job.Price.SalePerMillion, &job.HoldAmount, &job.ActualAmount,
 		&job.OutputTokens, &job.Status, &job.CreatedAt,
 		&job.Price.BillingMode, &job.Price.OfficialPerSecond, &job.Price.SalePerSecond, &job.DurationSeconds, &job.Price.Resolution,
-		&snapshot, &job.EstimatedSurchargeAmount)
+		&snapshot, &job.EstimatedSurchargeAmount, &job.MissingUsageSince)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -161,8 +165,9 @@ func (r *usageBillingRepository) ListPendingFZYVideos(ctx context.Context, limit
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT id,user_id,api_key_id,account_id,task_id,model,
 		scene_code,scene_name,currency,official_per_million,discount_rate,markup_rate,
-		sale_per_million,hold_amount,COALESCE(actual_amount,0),COALESCE(output_tokens,0),status,created_at,billing_mode,official_per_second,sale_per_second,duration_seconds,resolution,price_snapshot,estimated_surcharge_amount
+		sale_per_million,hold_amount,COALESCE(actual_amount,0),COALESCE(output_tokens,0),status,created_at,billing_mode,official_per_second,sale_per_second,duration_seconds,resolution,price_snapshot,estimated_surcharge_amount,missing_usage_since
 		FROM fzy_video_billing_jobs WHERE status='pending' AND task_id IS NOT NULL
+		AND (next_reconcile_at IS NULL OR next_reconcile_at <= NOW())
 		AND COALESCE(last_checked_at,created_at) < NOW() - INTERVAL '30 seconds'
 		ORDER BY last_checked_at NULLS FIRST,created_at LIMIT $1`, limit)
 	if err != nil {
@@ -179,7 +184,7 @@ func (r *usageBillingRepository) ListPendingFZYVideos(ctx context.Context, limit
 			&job.Price.SalePerMillion, &job.HoldAmount, &job.ActualAmount,
 			&job.OutputTokens, &job.Status, &job.CreatedAt,
 			&job.Price.BillingMode, &job.Price.OfficialPerSecond, &job.Price.SalePerSecond, &job.DurationSeconds, &job.Price.Resolution,
-			&snapshot, &job.EstimatedSurchargeAmount); err != nil {
+			&snapshot, &job.EstimatedSurchargeAmount, &job.MissingUsageSince); err != nil {
 			return nil, err
 		}
 		if err := restoreFZYVideoPriceSnapshot(job, snapshot); err != nil {
@@ -190,13 +195,53 @@ func (r *usageBillingRepository) ListPendingFZYVideos(ctx context.Context, limit
 	return jobs, rows.Err()
 }
 
-func (r *usageBillingRepository) TouchFZYVideo(ctx context.Context, id string) error {
+// ClaimFZYVideoCheck rechecks eligibility after listing so concurrent workers
+// cannot both poll a job, and a client that just deferred it wins the race.
+func (r *usageBillingRepository) ClaimFZYVideoCheck(ctx context.Context, id string) (bool, error) {
 	if r == nil || r.db == nil || id == "" {
-		return service.ErrFZYVideoBillingUnavailable
+		return false, service.ErrFZYVideoBillingUnavailable
 	}
-	_, err := r.db.ExecContext(ctx, `UPDATE fzy_video_billing_jobs SET last_checked_at=NOW()
-		WHERE id=$1 AND status='pending'`, id)
-	return err
+	result, err := r.db.ExecContext(ctx, `UPDATE fzy_video_billing_jobs SET last_checked_at=NOW()
+		WHERE id=$1 AND status='pending' AND task_id IS NOT NULL
+		AND (next_reconcile_at IS NULL OR next_reconcile_at <= NOW())
+		AND COALESCE(last_checked_at,created_at) < NOW() - INTERVAL '30 seconds'`, id)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows == 1, err
+}
+
+// DeferFZYVideoUsage records an unresolved, confirmed completion. PostgreSQL
+// rechecks the due predicate on competing updates, so only one observer advances
+// the schedule and emits a transition. No balance or price columns are changed.
+func (r *usageBillingRepository) DeferFZYVideoUsage(ctx context.Context, id string) (service.FZYVideoUsageUpdate, error) {
+	var update service.FZYVideoUsageUpdate
+	if r == nil || r.db == nil || id == "" {
+		return update, service.ErrFZYVideoBillingUnavailable
+	}
+	err := r.db.QueryRowContext(ctx, `UPDATE fzy_video_billing_jobs SET
+		missing_usage_since = COALESCE(missing_usage_since, NOW()),
+		missing_usage_checks = missing_usage_checks + 1,
+		next_reconcile_at = CASE WHEN missing_usage_since <= NOW() - INTERVAL '24 hours' THEN NULL
+			ELSE LEAST(COALESCE(missing_usage_since, NOW()) + INTERVAL '24 hours',
+				NOW() + CASE missing_usage_checks
+					WHEN 0 THEN INTERVAL '5 minutes'
+					WHEN 1 THEN INTERVAL '15 minutes'
+					WHEN 2 THEN INTERVAL '1 hour'
+					ELSE INTERVAL '4 hours' END) END,
+		status = CASE WHEN missing_usage_since <= NOW() - INTERVAL '24 hours'
+			THEN 'manual_review' ELSE 'pending' END,
+		review_requested_at = CASE WHEN missing_usage_since <= NOW() - INTERVAL '24 hours' THEN NOW() END,
+		updated_at = NOW()
+		WHERE id=$1 AND status='pending' AND task_id IS NOT NULL AND billing_mode='token'
+			AND settled_at IS NULL AND actual_amount IS NULL AND COALESCE(output_tokens,0)=0
+			AND (next_reconcile_at IS NULL OR next_reconcile_at <= NOW())
+		RETURNING missing_usage_checks, status='manual_review'`, id).Scan(&update.Checks, &update.ManualReview)
+	if errors.Is(err, sql.ErrNoRows) {
+		return update, nil
+	}
+	return update, err
 }
 
 func (r *usageBillingRepository) ListStaleFZYReservations(ctx context.Context, limit int) ([]*service.FZYVideoBillingJob, error) {
@@ -310,7 +355,7 @@ func (r *usageBillingRepository) SettleFZYVideo(ctx context.Context, id string, 
 		actualSeconds = cmd.FZYVideoActualSeconds
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE fzy_video_billing_jobs SET status='settled',actual_amount=$2,
-		output_tokens=$3,actual_duration_seconds=$4,updated_at=NOW(),settled_at=NOW() WHERE id=$1`, id, amount, outputTokens, actualSeconds); err != nil {
+		output_tokens=$3,actual_duration_seconds=$4,next_reconcile_at=NULL,updated_at=NOW(),settled_at=NOW() WHERE id=$1`, id, amount, outputTokens, actualSeconds); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

@@ -68,12 +68,20 @@ func (c *UsageBillingLaneCombiner) ListPendingFZYVideos(ctx context.Context, lim
 	return repo.ListPendingFZYVideos(ctx, limit)
 }
 
-func (c *UsageBillingLaneCombiner) TouchFZYVideo(ctx context.Context, id string) error {
+func (c *UsageBillingLaneCombiner) ClaimFZYVideoCheck(ctx context.Context, id string) (bool, error) {
 	repo, err := c.fzyVideoRepository()
 	if err != nil {
-		return err
+		return false, err
 	}
-	return repo.TouchFZYVideo(ctx, id)
+	return repo.ClaimFZYVideoCheck(ctx, id)
+}
+
+func (c *UsageBillingLaneCombiner) DeferFZYVideoUsage(ctx context.Context, id string) (FZYVideoUsageUpdate, error) {
+	repo, err := c.fzyVideoRepository()
+	if err != nil {
+		return FZYVideoUsageUpdate{}, err
+	}
+	return repo.DeferFZYVideoUsage(ctx, id)
 }
 
 func (c *UsageBillingLaneCombiner) ListStaleFZYReservations(ctx context.Context, limit int) ([]*FZYVideoBillingJob, error) {

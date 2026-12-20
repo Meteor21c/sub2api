@@ -187,3 +187,169 @@ func TestFZYVideoExtendedPriceSnapshotRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestFZYVideoMissingUsageBackoffAndReview(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := service.NewUsageBillingLaneCombiner(NewUsageBillingRepository(client, integrationDB))
+	defer repo.Stop()
+	user := mustCreateUser(t, client, &service.User{Email: "review-" + uuid.NewString() + "@example.com", Balance: 10})
+	group := mustCreateGroup(t, client, &service.Group{Name: "review-" + uuid.NewString(), Platform: service.PlatformGrok, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard})
+	account := mustCreateAccount(t, client, &service.Account{Name: "review-" + uuid.NewString(), Platform: service.PlatformGrok, Type: service.AccountTypeAPIKey})
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, GroupID: &group.ID, Key: "sk-review-" + uuid.NewString()})
+	reserve := func(mode string) *service.FZYVideoBillingJob {
+		t.Helper()
+		price := service.FZYVideoPriceSnapshot{
+			Model: "tencent-mps-superres", SceneCode: "4k", Currency: "CNY", BillingMode: mode, Resolution: "4K",
+			OfficialPerMillion: "1", SalePerMillion: "1", DiscountRate: "1", MarkupRate: "1",
+		}
+		switch mode {
+		case "task":
+			price.Model, price.UpstreamPerTask, price.SalePerTask = "per-task", "1", "1.5"
+		case "second":
+			price.Model, price.OfficialPerSecond, price.SalePerSecond = "kling-v3", "1", "1"
+		}
+		job := &service.FZYVideoBillingJob{ID: uuid.NewString(), UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, Price: price, HoldAmount: 1, DurationSeconds: 10}
+		job.TaskID = "test-" + job.ID
+		require.NoError(t, repo.ReserveFZYVideo(ctx, job))
+		require.NoError(t, repo.BindFZYVideo(ctx, job.ID, job.TaskID))
+		return job
+	}
+	get := func(job *service.FZYVideoBillingJob) *service.FZYVideoBillingJob {
+		t.Helper()
+		loaded, err := repo.GetFZYVideoByTask(ctx, job.TaskID, user.ID, key.ID, account.ID)
+		require.NoError(t, err)
+		require.NotNil(t, loaded)
+		require.Equal(t, job.Price, loaded.Price)
+		return loaded
+	}
+	due := func(job *service.FZYVideoBillingJob) bool {
+		t.Helper()
+		rows, err := repo.ListPendingFZYVideos(ctx, 10)
+		require.NoError(t, err)
+		for _, row := range rows {
+			if row.ID == job.ID {
+				require.Equal(t, get(job).MissingUsageSince, row.MissingUsageSince)
+				return true
+			}
+		}
+		return false
+	}
+	exec := func(query, id string) {
+		t.Helper()
+		_, err := integrationDB.ExecContext(ctx, query, id)
+		require.NoError(t, err)
+	}
+	// Age alone does not start the clock. Only confirmed completions may
+	// block a later automatic refund.
+	for _, mode := range []string{"second", "task", "token"} {
+		job := reserve(mode)
+		exec("UPDATE fzy_video_billing_jobs SET created_at=NOW()-INTERVAL '30 days' WHERE id=$1", job.ID)
+		if mode != "token" {
+			update, err := repo.DeferFZYVideoUsage(ctx, job.ID)
+			require.NoError(t, err)
+			require.Zero(t, update)
+		}
+		require.Nil(t, get(job).MissingUsageSince)
+		released, err := repo.ReleaseFZYVideo(ctx, job.ID)
+		require.NoError(t, err)
+		require.True(t, released)
+	}
+	assertFZYVideoBalance(t, ctx, user.ID, 10, 0)
+	job := reserve("token")
+	exec("UPDATE fzy_video_billing_jobs SET created_at=NOW()-INTERVAL '40 days' WHERE id=$1", job.ID)
+	require.True(t, due(job))
+	claimed, err := repo.ClaimFZYVideoCheck(ctx, job.ID)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	claimed, err = repo.ClaimFZYVideoCheck(ctx, job.ID)
+	require.NoError(t, err)
+	require.False(t, claimed)
+
+	// Race a status poll with the worker. Only one returns a first notice.
+	type observation struct {
+		update service.FZYVideoUsageUpdate
+		err    error
+	}
+	events := make(chan observation, 6)
+	for range cap(events) {
+		go func() {
+			update, err := repo.DeferFZYVideoUsage(ctx, job.ID)
+			events <- observation{update, err}
+		}()
+	}
+	first := 0
+	for range cap(events) {
+		event := <-events
+		require.NoError(t, event.err)
+		require.False(t, event.update.ManualReview)
+		first += event.update.Checks
+	}
+	require.Equal(t, 1, first)
+	since := get(job).MissingUsageSince
+	require.NotNil(t, since)
+	assertSchedule := func(seconds int) {
+		t.Helper()
+		var interval float64
+		require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT EXTRACT(EPOCH FROM next_reconcile_at-updated_at) FROM fzy_video_billing_jobs WHERE id=$1", job.ID).Scan(&interval))
+		require.InDelta(t, seconds, interval, 0.01)
+		require.Equal(t, since, get(job).MissingUsageSince)
+		require.False(t, due(job))
+	}
+	exec("UPDATE fzy_video_billing_jobs SET last_checked_at=NOW()-INTERVAL '1 minute' WHERE id=$1", job.ID)
+	assertSchedule(300)
+	claimed, err = repo.ClaimFZYVideoCheck(ctx, job.ID)
+	require.NoError(t, err)
+	require.False(t, claimed)
+	for i, seconds := range []int{900, 3600, 14400, 14400} {
+		exec("UPDATE fzy_video_billing_jobs SET next_reconcile_at=NOW() WHERE id=$1", job.ID)
+		require.True(t, due(job))
+		update, err := repo.DeferFZYVideoUsage(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, service.FZYVideoUsageUpdate{Checks: i + 2}, update)
+		assertSchedule(seconds)
+	}
+	released, err := repo.ReleaseFZYVideo(ctx, job.ID)
+	require.NoError(t, err)
+	require.False(t, released, "a later expired download must not release a successful job")
+	exec("UPDATE fzy_video_billing_jobs SET missing_usage_since=NOW()-INTERVAL '23 hours',next_reconcile_at=NOW() WHERE id=$1", job.ID)
+	update, err := repo.DeferFZYVideoUsage(ctx, job.ID)
+	require.NoError(t, err)
+	require.False(t, update.ManualReview)
+	var capped bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT next_reconcile_at=missing_usage_since+INTERVAL '24 hours' FROM fzy_video_billing_jobs WHERE id=$1", job.ID).Scan(&capped))
+	require.True(t, capped)
+	exec("UPDATE fzy_video_billing_jobs SET missing_usage_since=NOW()-INTERVAL '24 hours',next_reconcile_at=NOW() WHERE id=$1", job.ID)
+	update, err = repo.DeferFZYVideoUsage(ctx, job.ID)
+	require.NoError(t, err)
+	require.True(t, update.ManualReview)
+	require.Equal(t, "manual_review", get(job).Status)
+	require.False(t, due(job))
+	update, err = repo.DeferFZYVideoUsage(ctx, job.ID)
+	require.NoError(t, err)
+	require.Zero(t, update)
+	released, err = repo.ReleaseFZYVideo(ctx, job.ID)
+	require.NoError(t, err)
+	require.False(t, released)
+	cmd := &service.UsageBillingCommand{RequestID: service.StableGrokVideoBillingRequestID(job.TaskID), UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, AccountType: service.AccountTypeAPIKey, Model: job.Price.Model, BalanceCost: 0.4, OutputTokens: 400000}
+	_, err = repo.SettleFZYVideo(ctx, job.ID, 400000, 0.4, cmd)
+	require.Error(t, err, "manual review must not allow an automatic charge")
+	assertFZYVideoBalance(t, ctx, user.ID, 9, 1)
+
+	// Late usage during backoff may settle immediately and exactly once.
+	late := reserve("token")
+	_, err = repo.DeferFZYVideoUsage(ctx, late.ID)
+	require.NoError(t, err)
+	cmd.RequestID = service.StableGrokVideoBillingRequestID(late.TaskID)
+	cmd.RequestFingerprint = ""
+	for _, applied := range []bool{true, false} {
+		result, err := repo.SettleFZYVideo(ctx, late.ID, 400000, 0.4, cmd)
+		require.NoError(t, err)
+		require.Equal(t, applied, result.Applied)
+	}
+	update, err = repo.DeferFZYVideoUsage(ctx, late.ID)
+	require.NoError(t, err)
+	require.Zero(t, update)
+	require.Equal(t, "settled", get(late).Status)
+	assertFZYVideoBalance(t, ctx, user.ID, 8.6, 1)
+}

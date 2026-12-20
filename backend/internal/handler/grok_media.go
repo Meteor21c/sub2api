@@ -664,7 +664,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					}
 				} else if result.VideoCount > 0 && job.Status == "pending" {
 					if job.Price.RequiresOutputTokens() && result.Usage.OutputTokens <= 0 {
-						reqLog.Error("fzy_video.completed_without_provider_tokens", zap.String("task_id", taskID))
+						if deferErr := h.gatewayService.ObserveFZYVideoMissingUsage(requestCtx, job); deferErr != nil {
+							reqLog.Error("fzy_video.defer_usage_failed", zap.String("reservation_id", job.ID), zap.Error(deferErr))
+						}
 					} else {
 						billResult := *result
 						billResult.FZYVideoBill = job
