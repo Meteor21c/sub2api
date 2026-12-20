@@ -195,6 +195,7 @@ func TestCalculateCostUnified_DeepseekFixedMainlandGroupTariff(t *testing.T) {
 		inputPerMillion, outputPerMillion, cacheReadPerMillion float64
 	}{
 		{model: "deepseek-v4.1-flash", inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04},
+		{model: "deepseek-v4.1-flash-1214", inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04},
 		{model: "deepseek-v4-flash-0731", inputPerMillion: 2, outputPerMillion: 8, cacheReadPerMillion: 0.04},
 		{model: "deepseek-v4-pro-0813", inputPerMillion: 9, outputPerMillion: 27, cacheReadPerMillion: 0.30},
 	} {
@@ -225,6 +226,66 @@ func TestCalculateCostUnified_DeepseekFixedMainlandGroupTariff(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeepseekFlashSnapshotTariff(t *testing.T) {
+	const model = "deepseek-v4.1-flash-1214"
+	group := &Group{ID: 18, Platform: PlatformDeepseek, RateMultiplier: 0.25, ModelPricing: []ChannelModelPricing{{
+		Platform: PlatformDeepseek, Models: []string{"deepseek-v4.1-flash"}, BillingMode: BillingModeToken,
+		InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(8e-6), CacheReadPrice: testPtrFloat64(4e-8),
+	}}}
+	billing := newTestBillingService()
+	resolver := NewModelPricingResolver(nil, billing)
+	ctx := context.Background()
+	input := PricingInput{Model: model, Group: group, GroupID: &group.ID}
+	require.Equal(t, PricingSourceGroup, resolver.Resolve(ctx, input).Source)
+	for _, hour := range []int{2, 12} {
+		cost, err := billing.CalculateCostUnified(CostInput{
+			Ctx: ctx, Model: model, Group: group, RateMultiplier: group.RateMultiplier,
+			Tokens:   UsageTokens{InputTokens: 2000, OutputTokens: 4000, CacheReadTokens: 1_000_000},
+			Resolver: resolver, PricingAt: time.Date(2026, 12, 17, hour, 0, 0, 0, time.UTC),
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 0.001+0.008+0.01, cost.ActualCost, 1e-12)
+	}
+	// A dated channel price wins over inheritance. An explicit group price still wins over both.
+	channel := Channel{ID: 1, Status: StatusActive, GroupIDs: []int64{group.ID}, ModelPricing: []ChannelModelPricing{{
+		Platform: PlatformDeepseek, Models: []string{model}, BillingMode: BillingModeToken, InputPrice: testPtrFloat64(3e-6),
+	}}}
+	cs := &ChannelService{}
+	cs.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{group.ID: PlatformDeepseek}))
+	resolver = NewModelPricingResolver(cs, billing)
+	got := resolver.Resolve(ctx, input)
+	require.Equal(t, PricingSourceChannel, got.Source)
+	require.InDelta(t, 3e-6, got.BasePricing.InputPricePerToken, 1e-15)
+	group.ModelPricing = append(group.ModelPricing, ChannelModelPricing{Models: []string{model}, InputPrice: testPtrFloat64(4e-6)})
+	got = resolver.Resolve(ctx, input)
+	require.Equal(t, PricingSourceGroup, got.Source)
+	require.InDelta(t, 4e-6, got.BasePricing.InputPricePerToken, 1e-15)
+}
+
+func TestDeepseekFlashSnapshotScope(t *testing.T) {
+	card := ChannelModelPricing{Models: []string{"deepseek-v4.1-flash"}, InputPrice: testPtrFloat64(2e-6),
+		OutputPrice: testPtrFloat64(8e-6), CacheReadPrice: testPtrFloat64(4e-8)}
+	group := &Group{Platform: PlatformDeepseek, ModelPricing: []ChannelModelPricing{card}}
+	for _, model := range []string{"deepseek-v4.1-flash-1017", "DeepSeek-V4.1-Flash-1214", "deepseek-v4.1-flash-0102"} {
+		require.NotNil(t, deepseekFlashSnapshotPricing(group, model), model)
+		price, ok := plazaDomesticOfficialPrice("deepseek/" + model)
+		require.True(t, ok)
+		require.Equal(t, "CNY", price.Currency)
+	}
+	for _, model := range []string{"deepseek-v4.1-flash-123", "deepseek-v4.1-flash-0230", "deepseek-v4.1-flash-1214-exp",
+		"deepseek-v4.1-flash256k", "deepseek-v4.1-pro-1214", "deepseek-v4.2-flash-1214"} {
+		require.Nil(t, deepseekFlashSnapshotPricing(group, model), model)
+		price, _ := plazaDomesticOfficialPrice(model)
+		require.Nil(t, price, model)
+	}
+	const model = "deepseek-v4.1-flash-1214"
+	group.Platform = PlatformOpenAI
+	require.Nil(t, deepseekFlashSnapshotPricing(group, model))
+	group.Platform = PlatformDeepseek
+	group.ModelPricing[0].CacheReadPrice = nil
+	require.Nil(t, deepseekFlashSnapshotPricing(group, model))
 }
 
 func TestCalculateCostUnified_NonDeepseekDefaultCardNotScaledByPeak(t *testing.T) {

@@ -9,6 +9,9 @@ func plazaDomesticOfficialPrice(model string) (*PlazaOfficialPricing, bool) {
 	if _, tail, ok := strings.Cut(name, "/"); ok {
 		name = tail
 	}
+	if isDeepseekFlash41Snapshot(name) {
+		name = deepseekFlash41
+	}
 	const perMillion = 1_000_000.0
 	rates := func(input, output, read float64) *PlazaOfficialPricing {
 		input /= perMillion
@@ -26,7 +29,7 @@ func plazaDomesticOfficialPrice(model string) (*PlazaOfficialPricing, bool) {
 	switch name {
 	// Use the mainland official peak tariff as Meteor’s fixed reference.
 	// https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
-	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4-flash-vision-exp", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017":
+	case "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4-flash-vision-exp", deepseekFlash41:
 		return rates(2, 8, 0.04), true
 	case "deepseek-v4-pro", "deepseek-v4-pro-0813":
 		return rates(9, 27, 0.30), true

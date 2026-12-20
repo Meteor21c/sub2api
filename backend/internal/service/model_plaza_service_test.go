@@ -569,6 +569,34 @@ func plazaModelsByName(models []PlazaModel) map[string]PlazaModel {
 	return out
 }
 
+func TestListGroups_DeepseekFlashSnapshotCNY(t *testing.T) {
+	const model = "deepseek-v4.1-flash-1214"
+	group := Group{ID: 18, Platform: PlatformDeepseek, RateMultiplier: 0.25, ModelPricing: []ChannelModelPricing{{
+		Platform: PlatformDeepseek, Models: []string{"deepseek-v4.1-flash"}, BillingMode: BillingModeToken,
+		InputPrice: testPtrFloat64(2e-6), OutputPrice: testPtrFloat64(8e-6), CacheReadPrice: testPtrFloat64(4e-8),
+	}}}
+	svc := newPlazaServiceWithBilling(nil, []Group{group}, map[int64]string{18: PlatformDeepseek}, nil)
+	svc.accountRepo = plazaAccountCatalogStub{{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey, GroupIDs: []int64{18},
+		Credentials: map[string]any{"model_mapping": map[string]any{model: model}},
+	}}
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	m := plazaModelsByName(out[0].Models)[model]
+	require.Equal(t, model, m.Name)
+	require.Nil(t, m.TimePricing)
+	require.NotNil(t, m.OfficialPricing)
+	require.Equal(t, "CNY", m.OfficialPricing.Currency)
+	require.Equal(t, 2e-6, *m.OfficialPricing.InputPrice)
+	require.Equal(t, 8e-6, *m.OfficialPricing.OutputPrice)
+	require.Equal(t, 4e-8, *m.OfficialPricing.CacheReadPrice)
+	require.NotNil(t, m.Pricing)
+	require.Equal(t, m.OfficialPricing.InputPrice, m.Pricing.InputPrice)
+	require.Equal(t, m.OfficialPricing.OutputPrice, m.Pricing.OutputPrice)
+	require.Equal(t, m.OfficialPricing.CacheReadPrice, m.Pricing.CacheReadPrice)
+}
+
 func TestListGroups_TokenLadderFollowsGroupToggle(t *testing.T) {
 	// 同一渠道挂开启/关闭阶梯的两个分组：实付档位随分组开关，官方阶梯不受影响。
 	channels := []Channel{{

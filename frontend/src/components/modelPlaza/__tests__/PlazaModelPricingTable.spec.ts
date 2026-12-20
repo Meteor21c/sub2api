@@ -99,6 +99,23 @@ describe('PlazaModelPricingTable', () => {
     expect(cells[4].text()).toBe('¥5.00')
   })
 
+  it('shows the V4.1 Flash snapshot in RMB and applies the group rate only to sale prices', () => {
+    const model = tokenModel({ name: 'deepseek-v4.1-flash-1214', platform: 'deepseek' })
+    const rates = { input_price: 2e-6, output_price: 8e-6, cache_read_price: 4e-8, cache_write_price: null }
+    model.pricing = { ...model.pricing!, ...rates }
+    model.official_pricing = { ...rates, currency: 'CNY' }
+    const row = mountTable([model], 0.25).get('tbody tr')
+    const cells = row.findAll('td')
+    expect(cells[1].text()).toBe('¥0.50')
+    expect(cells[2].text()).toBe('¥2.00')
+    expect(cells[3].text()).toContain('¥0.01')
+    expect(cells[4].text()).toContain('¥2.00')
+    expect(cells[4].text()).toContain('modelPlaza.table.officialPeakReference')
+    expect(cells[5].text()).toContain('¥8.00')
+    expect(cells[6].text()).toContain('¥0.04')
+    expect(row.text()).not.toContain('$')
+  })
+
   it('shows the final RMB video price without applying the group multiplier again', () => {
     const model = tokenModel({
       name: 'seedance-2.0',

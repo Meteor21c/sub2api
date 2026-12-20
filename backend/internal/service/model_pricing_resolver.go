@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"time"
 )
 
 // PricingSource 定价来源标识
@@ -66,22 +67,11 @@ type PricingInput struct {
 	Group   *Group
 }
 
-// Resolve 解析模型定价。
-// 1. 获取基础定价（LiteLLM → Fallback）
-// 2. 如果指定了 GroupID，查找渠道定价并覆盖
+// Resolve 优先使用显式分组价、渠道价，再尝试同系列快照价，最后回退到通用目录。
 func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) *ResolvedPricing {
 	longContextPricingEnabled := input.Group == nil || input.Group.LongContextPricingEnabled
 	if groupPricing := matchGroupModelPricing(input.Group, input.Model); groupPricing != nil {
-		// Group token cards only override the first-tier / flat rates.
-		// Long-context ladders come from official presets, gated by the checkbox.
-		if groupPricing.BillingMode == "" || groupPricing.BillingMode == BillingModeToken {
-			stripped := groupPricing.Clone()
-			stripped.Intervals = nil
-			groupPricing = &stripped
-		}
-		resolved := r.resolveConfiguredPricing(groupPricing, input.Model, PricingSourceGroup)
-		resolved.longContextPricingEnabled = longContextPricingEnabled
-		return resolved
+		return r.resolveGroupPricing(groupPricing, input.Model, input.Group)
 	}
 
 	var chPricing *ChannelModelPricing
@@ -105,6 +95,12 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 		}
 	}
 
+	if chPricing == nil {
+		if card := deepseekFlashSnapshotPricing(input.Group, input.Model); card != nil {
+			return r.resolveGroupPricing(card, input.Model, input.Group)
+		}
+	}
+
 	// 1. 获取基础定价
 	basePricing, source := r.resolveBasePricing(input.Model)
 
@@ -125,6 +121,19 @@ func (r *ModelPricingResolver) Resolve(ctx context.Context, input PricingInput) 
 		r.applyChannelOverrides(ctx, *input.GroupID, input.Model, resolved)
 	}
 
+	return resolved
+}
+
+func (r *ModelPricingResolver) resolveGroupPricing(groupPricing *ChannelModelPricing, model string, group *Group) *ResolvedPricing {
+	// Group token cards only override the first-tier / flat rates.
+	// Long-context ladders come from official presets, gated by the checkbox.
+	if groupPricing.BillingMode == "" || groupPricing.BillingMode == BillingModeToken {
+		stripped := groupPricing.Clone()
+		stripped.Intervals = nil
+		groupPricing = &stripped
+	}
+	resolved := r.resolveConfiguredPricing(groupPricing, model, PricingSourceGroup)
+	resolved.longContextPricingEnabled = group.LongContextPricingEnabled
 	return resolved
 }
 
@@ -159,6 +168,33 @@ func normalizePricingModelNameForLookup(model string) (string, bool) {
 		return "", false
 	}
 	return trimmed[:idx], true
+}
+
+const deepseekFlash41 = "deepseek-v4.1-flash"
+
+// Only the exact MMDD snapshot shape shares the V4.1 Flash tariff. Keep model
+// IDs unchanged for routing, allowlists, explicit overrides and usage logs.
+func isDeepseekFlash41Snapshot(model string) bool {
+	date, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(model)), deepseekFlash41+"-")
+	if !ok || len(date) != 4 {
+		return false
+	}
+	_, err := time.Parse("0102", date)
+	return err == nil
+}
+
+func deepseekFlashSnapshotPricing(group *Group, model string) *ChannelModelPricing {
+	if group == nil || group.Platform != PlatformDeepseek || !isDeepseekFlash41Snapshot(model) {
+		return nil
+	}
+	// Require a complete local tariff so a missing field cannot mix currencies.
+	card := matchGroupModelPricingOnce(group, deepseekFlash41)
+	if card == nil || (card.Platform != "" && card.Platform != PlatformDeepseek) ||
+		(card.BillingMode != "" && card.BillingMode != BillingModeToken) ||
+		card.InputPrice == nil || card.OutputPrice == nil || card.CacheReadPrice == nil {
+		return nil
+	}
+	return card
 }
 
 func matchGroupModelPricing(group *Group, model string) *ChannelModelPricing {
