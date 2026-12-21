@@ -122,7 +122,34 @@ export interface BusinessBalanceSnapshot {
   }[]
 }
 
+export interface CatalogAccount {
+  id: number
+  name: string
+  platform: string
+  status: 'ok' | 'incomplete' | 'failed' | 'waiting'
+  count: number
+  checked_at: string
+  next_at: string
+  synced_at?: string
+  added?: string[]
+  removed?: string[]
+  protected?: string[]
+  paused?: string[]
+  changes?: { at: string, synced?: boolean, added?: string[], removed?: string[] }[]
+}
+
 export const businessMonitorAPI = {
+  async getCatalog(): Promise<CatalogAccount[]> {
+    return (await apiClient.get('/admin/business-monitor/catalog')).data
+  },
+  async probeCatalog(id: number): Promise<CatalogAccount> {
+    return (await apiClient.post(`/admin/business-monitor/catalog/${id}/probe`, {}, { timeout: 18000 })).data
+  },
+  async syncCatalog(account: CatalogAccount): Promise<CatalogAccount> {
+    return (await apiClient.post(`/admin/business-monitor/catalog/${account.id}/sync`, {
+      checked_at: account.checked_at, added: account.added || [], removed: account.removed || []
+    }, { timeout: 18000 })).data
+  },
   async getBalances(): Promise<BusinessBalanceSnapshot> {
     return (await apiClient.get('/admin/business-monitor/balances', { timeout: 30000 })).data
   },

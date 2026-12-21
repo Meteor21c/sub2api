@@ -16,7 +16,7 @@ func TestBusinessMonitorOwnerSession(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("BUSINESS_MONITOR_OWNER_ID", "7")
 	t.Setenv("BUSINESS_MONITOR_SNAPSHOT_URL", "https://monitor.example.test/api/snapshot")
-	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil))
+	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil), nil, nil)
 	tests := []struct {
 		name         string
 		id           int64
@@ -53,10 +53,32 @@ func TestBusinessMonitorOwnerSession(t *testing.T) {
 	}
 }
 
+func TestBusinessMonitorCatalogRequiresOwnerJWT(t *testing.T) {
+	t.Setenv("BUSINESS_MONITOR_OWNER_ID", "7")
+	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil), nil, nil)
+	for _, fn := range []gin.HandlerFunc{h.Catalog, h.ProbeCatalog, h.SyncCatalog} {
+		for _, tc := range []struct {
+			id     int64
+			method string
+		}{{8, "jwt"}, {7, "admin_api_key"}, {0, ""}} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/catalog/1/sync", nil)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: tc.id})
+			c.Set(string(middleware.ContextKeyUserRole), "admin")
+			c.Set("auth_method", tc.method)
+			fn(c)
+			if w.Code != http.StatusForbidden || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unexpected catalog access %d", w.Code)
+			}
+		}
+	}
+}
+
 func TestBusinessMonitorAccessAndInputValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	t.Setenv("BUSINESS_MONITOR_OWNER_ID", "7")
-	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil))
+	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil), nil, nil)
 	for _, query := range []string{"?period=all", "?date=bad-date"} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
@@ -96,7 +118,7 @@ func TestBusinessMonitorBalancesRequiresOwnerJWT(t *testing.T) {
 	t.Setenv("BUSINESS_MONITOR_SNAPSHOT_TOKEN", token)
 	svc := service.NewBusinessMonitorService(nil)
 	defer svc.Stop()
-	h := NewBusinessMonitorHandler(svc)
+	h := NewBusinessMonitorHandler(svc, nil, nil)
 	for _, tc := range []struct {
 		name         string
 		id           int64

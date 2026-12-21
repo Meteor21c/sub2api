@@ -17,8 +17,11 @@ const (
 )
 
 // Probe state is independent of mappings, billing, manual pauses and upstream quotas.
-// Keep the last observation only. Failed reads never renew a pause.
+// Failed reads neither advance the last reliable baseline nor renew a pause.
 type CatalogProbeSnapshot struct {
+	Models     []string        `json:"models,omitempty"`
+	Changes    []CatalogChange `json:"changes,omitempty"`
+	SyncedAt   string          `json:"synced_at,omitempty"`
 	CheckedAt  string          `json:"checked_at"`
 	NextAt     string          `json:"next_at"`
 	Status     string          `json:"status"`
@@ -82,6 +85,9 @@ func (s *UpstreamBillingProbeService) runCatalogTick(parent context.Context, sto
 }
 
 func (s *AccountTestService) readCatalogProbe(ctx context.Context, a *Account) []byte {
+	if !catalogTextAccount(a) {
+		return nil
+	}
 	req, err := s.buildUpstreamModelsRequest(ctx, a)
 	if err != nil || req == nil || req.Method != http.MethodGet {
 		return nil
@@ -118,20 +124,24 @@ func catalogIDs(a *Account, body []byte) []string {
 	if err != nil || len(ids) == 0 || len(ids) > catalogMaxIDs || len(ids) != len(page.Data)+len(page.Models) || page.Total > len(ids) {
 		return nil
 	}
+	var textIDs []string
 	for _, id := range ids {
+		if !catalogTextID(id) {
+			continue
+		}
 		if len(id) > 160 || strings.ContainsAny(id, "\t\n\r ") {
 			return nil
 		}
+		textIDs = append(textIDs, id)
 	}
-	return ids
+	sort.Strings(textIDs)
+	return textIDs
 }
 
 func evaluateCatalog(a *Account, body []byte, now time.Time) *CatalogProbeSnapshot {
-	var prev CatalogProbeSnapshot
-	if raw, err := json.Marshal(a.Extra[CatalogProbeKey]); err == nil {
-		_ = json.Unmarshal(raw, &prev)
-	}
+	prev := savedCatalog(a)
 	snap := &CatalogProbeSnapshot{
+		Models: prev.Models, Changes: prev.Changes, SyncedAt: prev.SyncedAt,
 		CheckedAt: now.UTC().Format(time.RFC3339),
 		NextAt:    now.UTC().Add(time.Hour).Format(time.RFC3339),
 		Status:    "incomplete", Bytes: len(body), Seen: prev.Seen,
@@ -151,7 +161,7 @@ func evaluateCatalog(a *Account, body []byte, now time.Time) *CatalogProbeSnapsh
 	raw, _ := a.Credentials["model_mapping"].(map[string]any)
 	for from, value := range raw {
 		to, _ := value.(string)
-		if to != "" && len(to) <= 160 && !strings.ContainsAny(from+to, "*?") {
+		if to != "" && len(to) <= 160 && !strings.ContainsAny(from+to, "*?") && catalogTextID(to) && catalogTextID(from) {
 			targets[to] = true
 		}
 	}
@@ -178,6 +188,7 @@ func evaluateCatalog(a *Account, body []byte, now time.Time) *CatalogProbeSnapsh
 		return snap
 	}
 	snap.Status = "ok"
+	snap.recordChanges(ids, now)
 	snap.Until = ""
 	snap.Paused = nil
 	snap.Seen = make(map[string]bool)
@@ -192,6 +203,16 @@ func evaluateCatalog(a *Account, body []byte, now time.Time) *CatalogProbeSnapsh
 	snap.Missing = missing
 	// Auto-skip only validated Anthropic routes. Other adapters are observation-only.
 	last, err := time.Parse(time.RFC3339, prev.CheckedAt)
+	if prev.Until != "" && now.Sub(last) < time.Hour {
+		for _, id := range missing {
+			if prev.Paused[id] && prev.Until > snap.CheckedAt {
+				if snap.Paused == nil {
+					snap.Paused = make(map[string]bool)
+				}
+				snap.Until, snap.Paused[id] = prev.Until, true
+			}
+		}
+	}
 	if a.Platform != PlatformAnthropic || prev.Status != "ok" || err != nil || now.Sub(last) < time.Hour || now.Sub(last) > 90*time.Minute {
 		return snap
 	}

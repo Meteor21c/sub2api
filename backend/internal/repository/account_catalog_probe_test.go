@@ -46,3 +46,30 @@ func TestCatalogProbeAtomicWrite(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	}
 }
+
+func TestBusinessCatalogMappingCommitRequiresMatchingAccount(t *testing.T) {
+	for _, rows := range []int64{0, 1} {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+		t.Cleanup(func() { _ = client.Close() })
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+		a := &service.Account{ID: 11, Platform: service.PlatformAnthropic, Credentials: map[string]any{"api_key": "fixture"}, Extra: map[string]any{service.CatalogProbeEnabledKey: true}}
+		mock.ExpectBegin()
+		mock.ExpectExec("(?s)UPDATE accounts SET extra=jsonb_set.*credentials=jsonb_set.*model_mapping.*WHERE id=.*credentials=.*upstream_catalog_probe_enabled.*anthropic_apikey_auth_scheme").
+			WithArgs(sqlmock.AnyArg(), a.ID, a.Platform, `{"api_key":"fixture"}`, nil, "null", "", `{"claude-test":"claude-test"}`).WillReturnResult(sqlmock.NewResult(0, rows))
+		if rows == 1 {
+			mock.ExpectExec("INSERT INTO scheduler_outbox").WillReturnResult(sqlmock.NewResult(1, 1))
+			mock.ExpectCommit()
+		} else {
+			mock.ExpectRollback()
+		}
+		err = repo.WriteBusinessCatalog(context.Background(), a, &service.CatalogProbeSnapshot{Status: "ok"}, map[string]any{"claude-test": "claude-test"})
+		if rows == 1 {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, service.ErrCatalogChanged)
+		}
+		require.NoError(t, mock.ExpectationsWereMet())
+	}
+}

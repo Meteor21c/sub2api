@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,11 +17,65 @@ import (
 // BusinessMonitorHandler requires the configured owner's own authenticated session.
 // A shared administrator API key deliberately cannot impersonate that session.
 type BusinessMonitorHandler struct {
-	svc *service.BusinessMonitorService
+	svc     *service.BusinessMonitorService
+	probes  *service.UpstreamBillingProbeService
+	gateway *service.GatewayService
 }
 
-func NewBusinessMonitorHandler(svc *service.BusinessMonitorService) *BusinessMonitorHandler {
-	return &BusinessMonitorHandler{svc: svc}
+func NewBusinessMonitorHandler(svc *service.BusinessMonitorService, probes *service.UpstreamBillingProbeService, gateway *service.GatewayService) *BusinessMonitorHandler {
+	return &BusinessMonitorHandler{svc: svc, probes: probes, gateway: gateway}
+}
+
+func (h *BusinessMonitorHandler) Catalog(c *gin.Context) {
+	if !h.authorize(c) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	rows, err := h.probes.BusinessCatalog(ctx)
+	if err != nil {
+		response.Error(c, http.StatusServiceUnavailable, "暂时无法读取模型变动")
+		return
+	}
+	response.Success(c, rows)
+}
+
+func (h *BusinessMonitorHandler) ProbeCatalog(c *gin.Context) { h.checkCatalog(c, false) }
+func (h *BusinessMonitorHandler) SyncCatalog(c *gin.Context)  { h.checkCatalog(c, true) }
+
+func (h *BusinessMonitorHandler) checkCatalog(c *gin.Context, syncMapping bool) {
+	if !h.authorize(c) {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "账号无效")
+		return
+	}
+	var req *service.CatalogSyncRequest
+	if syncMapping {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
+		req = &service.CatalogSyncRequest{}
+		if err := c.ShouldBindJSON(req); err != nil {
+			response.BadRequest(c, "请刷新模型变动后重试")
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 14*time.Second)
+	defer cancel()
+	row, err := h.probes.CheckBusinessCatalog(ctx, id, req)
+	if err == service.ErrCatalogChanged {
+		response.Error(c, http.StatusConflict, "模型列表或账号配置已变化，本次未同步，请核对最新结果")
+		return
+	}
+	if err != nil {
+		response.Error(c, http.StatusServiceUnavailable, "操作未完成，请刷新后检查账号状态")
+		return
+	}
+	if syncMapping {
+		h.gateway.InvalidateAvailableModelsCache(nil, "")
+	}
+	response.Success(c, row)
 }
 
 func (h *BusinessMonitorHandler) allowed(c *gin.Context) bool {

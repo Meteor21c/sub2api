@@ -4,13 +4,18 @@
       <header class="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 class="text-2xl font-bold text-gray-900 dark:text-white">经营监测</h1>
-          <p class="mt-2 text-base text-gray-600 dark:text-gray-300">查看客户消费、估算成本与毛利。</p>
+          <nav class="mt-3 flex gap-5 text-sm font-medium" aria-label="经营监测">
+            <a href="#overview" :aria-current="!showModels ? 'page' : undefined" class="border-b-2 py-2" :class="!showModels ? activeTab : inactiveTab">经营概览</a>
+            <a href="#models" :aria-current="showModels ? 'page' : undefined" class="border-b-2 py-2" :class="showModels ? activeTab : inactiveTab">模型变动</a>
+          </nav>
         </div>
-        <button class="btn btn-primary min-h-[44px]" :disabled="busy" @click="refreshToday">
+        <button v-if="!showModels" class="btn btn-primary min-h-[44px]" :disabled="busy" @click="refreshToday">
           {{ refreshing ? '正在刷新…' : '刷新今日数据' }}
         </button>
       </header>
 
+      <BusinessCatalogPanel v-if="showModels" />
+      <template v-else>
       <section class="card flex flex-wrap items-end justify-between gap-4 p-5">
         <div class="flex flex-wrap items-end gap-4">
           <div>
@@ -175,6 +180,7 @@
           <div class="flex flex-wrap justify-end gap-3"><button type="button" class="btn btn-secondary" :disabled="saving" @click="adjusting = null">取消</button><button type="button" class="btn btn-secondary" :disabled="saving" @click="saveAdjustment(true)">恢复自动推测</button><button class="btn btn-primary" :disabled="saving">{{ saving ? '保存中…' : '保存并重算' }}</button></div>
         </form>
       </div>
+      </template>
     </div>
   </AppLayout>
 </template>
@@ -182,10 +188,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import BusinessCatalogPanel from './BusinessCatalogPanel.vue'
 import { businessMonitorAPI, type BusinessPeriod, type BusinessReport, type BusinessWallet, type BusinessBalanceSnapshot, type BusinessTestCosts } from '@/api/admin/businessMonitor'
 import { businessMoney, businessTime, shanghaiDay, businessCoverage, estimateMoney } from './businessMonitorFormatting'
 
 const periods: { value: BusinessPeriod; label: string }[] = [{ value: 'day', label: '日' }, { value: 'week', label: '周' }, { value: 'month', label: '月' }, { value: 'year', label: '年' }]
+const showModels = ref(window.location.hash === '#models')
+const activeTab = 'border-primary-600 text-primary-600 dark:text-primary-400'
+const inactiveTab = 'border-transparent text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white'
 const period = ref<BusinessPeriod>('day')
 const today = ref(shanghaiDay())
 const date = ref(today.value)
@@ -362,8 +372,13 @@ async function saveAdjustment(clear: boolean) {
   } catch (e) { adjustError.value = messageOf(e) }
   finally { saving.value = false }
 }
-onMounted(() => { void loadReport(); void loadBalances() })
+function updateTab() {
+  showModels.value = window.location.hash === '#models'
+  if (!showModels.value && !report.value && !loading.value) { void loadReport(); void loadBalances() }
+}
+onMounted(() => { window.addEventListener('hashchange', updateTab); updateTab() })
 onBeforeUnmount(() => {
+  window.removeEventListener('hashchange', updateTab)
   disposed = true
   clearTimeout(settlementTimer)
   clearTimeout(midnightTimer)
