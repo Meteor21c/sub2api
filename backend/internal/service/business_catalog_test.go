@@ -137,7 +137,9 @@ func TestBusinessCatalogLegacyBaselineAndAliasProtection(t *testing.T) {
 	require.Empty(t, row.Removed)
 	require.Equal(t, []string{"gpt-5"}, row.Protected)
 	require.Equal(t, []string{"gpt-6.3-sol"}, row.Added)
-	a.Credentials["model_mapping"].(map[string]any)["gpt-*"] = "any"
+	mapping, ok := a.Credentials["model_mapping"].(map[string]any)
+	require.True(t, ok)
+	mapping["gpt-*"] = "any"
 	row = catalogRow(a, prev, time.Now())
 	require.Empty(t, row.Added)
 	require.Empty(t, row.Removed)
