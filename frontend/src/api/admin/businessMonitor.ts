@@ -145,10 +145,8 @@ export const businessMonitorAPI = {
   async probeCatalog(id: number): Promise<CatalogAccount> {
     return (await apiClient.post(`/admin/business-monitor/catalog/${id}/probe`, {}, { timeout: 18000 })).data
   },
-  async syncCatalog(account: CatalogAccount): Promise<CatalogAccount> {
-    return (await apiClient.post(`/admin/business-monitor/catalog/${account.id}/sync`, {
-      checked_at: account.checked_at, added: account.added || [], removed: account.removed || []
-    }, { timeout: 18000 })).data
+  async syncCatalog(id: number, selection: { checked_at: string, added: string[], removed: string[] }): Promise<CatalogAccount> {
+    return (await apiClient.post(`/admin/business-monitor/catalog/${id}/sync`, selection, { timeout: 18000 })).data
   },
   async getBalances(): Promise<BusinessBalanceSnapshot> {
     return (await apiClient.get('/admin/business-monitor/balances', { timeout: 30000 })).data

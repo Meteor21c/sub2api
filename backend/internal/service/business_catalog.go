@@ -211,13 +211,25 @@ func (s *UpstreamBillingProbeService) BusinessCatalog(ctx context.Context) ([]Bu
 	return rows, nil
 }
 
-func (req *CatalogSyncRequest) matches(row BusinessCatalogAccount) bool {
-	return row.Status == "ok" && len(row.Added)+len(row.Removed) > 0 && slices.Equal(row.Added, req.Added) && slices.Equal(row.Removed, req.Removed)
+func (req *CatalogSyncRequest) validSelection(preview BusinessCatalogAccount) bool {
+	if preview.Status != "ok" || req.CheckedAt == "" || req.CheckedAt != preview.CheckedAt || len(req.Added)+len(req.Removed) == 0 {
+		return false
+	}
+	seen := make(map[string]bool)
+	subset := func(selected, allowed []string) bool {
+		for _, id := range selected {
+			if seen[id] || !slices.Contains(allowed, id) {
+				return false
+			}
+			seen[id] = true
+		}
+		return true
+	}
+	return subset(req.Added, preview.Added) && subset(req.Removed, preview.Removed)
 }
 
-// An owner can only accept the exact visible delta. Read the live list again
-// and compare it with the preview before any mapping write. The repository
-// rechecks both account identity and snapshot under the same transaction.
+// Only apply checked items from a verified preview. Recheck the whole
+// actionable delta, even if the owner selected just one item.
 func (s *UpstreamBillingProbeService) CheckBusinessCatalog(ctx context.Context, id int64, req *CatalogSyncRequest) (BusinessCatalogAccount, error) {
 	var zero BusinessCatalogAccount
 	if s == nil || s.accountRepo == nil || s.accountTestService == nil || s.accountTestService.httpUpstream == nil {
@@ -233,7 +245,8 @@ func (s *UpstreamBillingProbeService) CheckBusinessCatalog(ctx context.Context, 
 	}
 	now := s.now().UTC().Truncate(time.Second)
 	previous := savedCatalog(a)
-	if req != nil && (req.CheckedAt != previous.CheckedAt || !req.matches(catalogRow(a, previous, now))) {
+	preview := catalogRow(a, previous, now)
+	if req != nil && !req.validSelection(preview) {
 		return zero, ErrCatalogChanged
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -247,13 +260,13 @@ func (s *UpstreamBillingProbeService) CheckBusinessCatalog(ctx context.Context, 
 	}
 	row := catalogRow(a, *snap, now)
 	var next map[string]any
-	if req != nil && req.matches(row) {
+	if req != nil && row.Status == "ok" && slices.Equal(row.Added, preview.Added) && slices.Equal(row.Removed, preview.Removed) {
 		old, _ := a.Credentials["model_mapping"].(map[string]any)
 		next = maps.Clone(old)
-		for _, model := range row.Added {
+		for _, model := range req.Added {
 			next[model] = model
 		}
-		for _, model := range row.Removed {
+		for _, model := range req.Removed {
 			delete(next, model)
 		}
 		if len(next) == 0 || len(next) > catalogMaxIDs {
@@ -268,7 +281,7 @@ func (s *UpstreamBillingProbeService) CheckBusinessCatalog(ctx context.Context, 
 			return zero, ErrCatalogUnavailable
 		}
 		applied.DurationMS, applied.NextAt, applied.SyncedAt = snap.DurationMS, snap.NextAt, snap.CheckedAt
-		applied.Changes = append([]CatalogChange{{At: snap.CheckedAt, Synced: true, Added: row.Added, Removed: row.Removed}}, applied.Changes...)
+		applied.Changes = append([]CatalogChange{{At: snap.CheckedAt, Synced: true, Added: req.Added, Removed: req.Removed}}, applied.Changes...)
 		applied.trimChanges(now)
 		snap = applied
 		row = catalogRow(&updated, *snap, now)

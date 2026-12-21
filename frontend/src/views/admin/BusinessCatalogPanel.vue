@@ -62,8 +62,8 @@
           </template>
         </div>
         <div class="flex flex-wrap items-center gap-2 lg:justify-end">
-          <button v-if="view !== 'history' && pending(row)" class="btn btn-primary btn-sm" :disabled="busy" @click="selected = row">
-            {{ working === row.id && syncing ? '同步中…' : '一键同步' }}
+          <button v-if="view !== 'history' && pending(row)" class="btn btn-primary btn-sm" :disabled="busy" @click="openSelection(row)">
+            {{ working === row.id && syncing ? '同步中…' : '选择同步' }}
           </button>
           <button class="btn btn-secondary btn-sm" :disabled="busy" @click="act(row, false)">
             {{ working === row.id && !syncing ? '探测中…' : '重新探测' }}
@@ -71,16 +71,38 @@
         </div>
       </article>
     </div>
-    <BaseDialog v-if="selected" :show="true" title="同步文本模型" width="normal" @close="selected = null">
-      <div class="space-y-4">
-        <p class="break-all font-medium">{{ selected.name }} · #{{ selected.id }}</p>
-        <CatalogDelta :added="selected.added" :removed="selected.removed" />
-        <p class="text-sm leading-6 text-gray-500">只更新此账号的模型列表，保留自定义映射和价格设置。移除后，此账号将不再接收对应模型的请求。</p>
+    <BaseDialog v-if="selected" :show="true" title="选择要同步的模型" width="normal" @close="selected = null">
+      <div class="space-y-5">
+        <div>
+          <p class="break-all font-medium">{{ selected.name }} · #{{ selected.id }}</p>
+          <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">只同步勾选的模型，未选项保留在待同步列表。</p>
+        </div>
+        <section v-for="group in selectionGroups" :key="group.key" :aria-label="group.label">
+          <div class="mb-2 flex items-center justify-between gap-2 text-sm">
+            <h4 class="font-semibold" :class="group.key === 'added' ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'">
+              {{ group.label }} <span class="ml-1 tabular-nums">{{ chosen[group.key].length }} / {{ group.ids.length }}</span>
+            </h4>
+            <button type="button" class="rounded px-2 py-1 font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-dark-700"
+              @click="chosen[group.key] = group.all ? [] : [...group.ids]">
+              {{ group.all ? '取消全选' : '全选' }}{{ group.label }}
+            </button>
+          </div>
+          <div class="divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200 dark:divide-dark-700 dark:border-dark-600">
+            <label v-for="id in group.ids" :key="id" class="flex cursor-pointer items-center gap-3 px-3 py-2.5 hover:bg-gray-50 dark:hover:bg-dark-700"
+              :class="chosen[group.key].includes(id) ? (group.key === 'added' ? 'bg-emerald-50 dark:bg-emerald-950/40' : 'bg-rose-50 dark:bg-rose-950/40') : ''">
+              <input v-model="chosen[group.key]" type="checkbox" :value="id" :aria-label="group.label + ' ' + id"
+                class="h-4 w-4 shrink-0 rounded" :class="group.key === 'added' ? 'accent-emerald-600' : 'accent-rose-600'" />
+              <code class="break-all text-sm">{{ id }}</code>
+            </label>
+          </div>
+        </section>
+        <p v-if="chosen.removed.length" class="text-sm text-rose-700 dark:text-rose-400">移除后，此账号将不再接收对应模型的请求。</p>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-3">
+        <div class="flex flex-wrap items-center justify-end gap-3">
+          <span class="mr-auto text-sm tabular-nums text-gray-600 dark:text-gray-300" aria-live="polite">新增 {{ chosen.added.length }} · 移除 {{ chosen.removed.length }}</span>
           <button class="btn btn-secondary" @click="selected = null">取消</button>
-          <button class="btn btn-primary" :disabled="busy" @click="act(selected, true)">确认同步</button>
+          <button class="btn btn-primary" :disabled="busy || !hasSelection" @click="act(selected, true)">同步所选</button>
         </div>
       </template>
     </BaseDialog>
@@ -97,6 +119,16 @@ import CatalogDelta from './CatalogDelta.vue'
 
 const rows = ref<CatalogAccount[]>([])
 const selected = ref<CatalogAccount | null>(null)
+const chosen = ref<{ added: string[], removed: string[] }>({ added: [], removed: [] })
+const hasSelection = computed(() => chosen.value.added.length + chosen.value.removed.length > 0)
+const selectionGroups = computed(() => (['added', 'removed'] as const).map(key => {
+  const ids = selected.value?.[key] || []
+  return { key, ids, label: key === 'added' ? '新增' : '移除', all: chosen.value[key].length === ids.length }
+}).filter(group => group.ids.length))
+function openSelection(account: CatalogAccount) {
+  chosen.value = { added: [], removed: [] }
+  selected.value = account
+}
 const view = ref<'pending' | 'history' | 'error' | 'all'>('pending')
 const search = ref('')
 const error = ref('')
@@ -137,16 +169,17 @@ async function load() {
   finally { loading.value = false }
 }
 async function act(account: CatalogAccount, sync: boolean) {
-  if (busy.value) return
+  if (busy.value || (sync && (!hasSelection.value || selected.value?.id !== account.id))) return
+  const selection = { checked_at: account.checked_at, added: [...chosen.value.added], removed: [...chosen.value.removed] }
   selected.value = null
   working.value = account.id
   syncing.value = sync
   error.value = notice.value = ''
   try {
-    const updated = sync ? await businessMonitorAPI.syncCatalog(account) : await businessMonitorAPI.probeCatalog(account.id)
+    const updated = sync ? await businessMonitorAPI.syncCatalog(account.id, selection) : await businessMonitorAPI.probeCatalog(account.id)
     rows.value = rows.value.map(a => a.id === account.id ? updated : a)
     if (abnormal(updated)) error.value = account.name + ' 未获取完整模型列表，已保留原配置。'
-    else notice.value = account.name + (sync ? ' 已同步' : ' 已重新探测')
+    else notice.value = account.name + (sync ? ` 已同步，新增 ${selection.added.length} 项，移除 ${selection.removed.length} 项` : ' 已重新探测')
   } catch (e) {
     error.value = e && typeof e === 'object' && 'message' in e ? String(e.message) : '操作未完成，请刷新列表后重试。'
     try { rows.value = await businessMonitorAPI.getCatalog() } catch { /* keep the last preview */ }

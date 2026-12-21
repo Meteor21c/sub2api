@@ -99,6 +99,76 @@ func TestBusinessCatalogScopedListAndSync(t *testing.T) {
 	require.Equal(t, row.NextAt, result.NextAt)
 }
 
+func TestBusinessCatalogOnlyAppliesSelectedModels(t *testing.T) {
+	for _, mode := range []string{"add", "remove", "both"} {
+		t.Run(mode, func(t *testing.T) {
+			const upstream = `{"data":[{"id":"gpt-6"},{"id":"gpt-5"},{"id":"gpt-6.3-sol"},{"id":"gpt-6.4"}]}`
+			svc, store, _, req := catalogActionFixture(t, upstream)
+			mapping, ok := store.account.Credentials["model_mapping"].(map[string]any)
+			require.True(t, ok)
+			mapping["gpt-5"] = "gpt-5"
+			mapping["gpt-4"] = "gpt-4"
+			snap := observeCatalog(t, store.account, upstream, svc.now().Add(-time.Minute))
+			req.CheckedAt = snap.CheckedAt
+			if mode == "add" {
+				req.Removed = nil
+			}
+			if mode == "remove" {
+				req.Added = nil
+			}
+			row, err := svc.CheckBusinessCatalog(context.Background(), 1, req)
+			require.NoError(t, err)
+			require.Equal(t, "gpt-4", store.mapping["gpt-4"])
+			require.NotContains(t, store.mapping, "gpt-6.4")
+			require.Equal(t, "gpt-6", store.mapping["local-alias"])
+			require.Equal(t, "gpt-image-2", store.mapping["legacy-image"])
+			require.Contains(t, row.Added, "gpt-6.4")
+			require.Contains(t, row.Removed, "gpt-4")
+			_, added := store.mapping["gpt-6.3-sol"]
+			_, retained := store.mapping["gpt-5.6"]
+			require.Equal(t, mode != "remove", added)
+			require.Equal(t, mode == "add", retained)
+			require.Len(t, row.Changes, len(snap.Changes)+1)
+			require.Equal(t, CatalogChange{At: row.CheckedAt, Synced: true, Added: req.Added, Removed: req.Removed}, row.Changes[0])
+			require.Equal(t, snap.Changes, row.Changes[1:])
+			// The next hourly probe must keep unselected differences pending.
+			store.account.Credentials["model_mapping"] = store.mapping
+			store.account.Extra[CatalogProbeKey] = store.saved
+			again := evaluateCatalog(store.account, []byte(upstream), svc.now().Add(time.Hour))
+			require.Equal(t, row.Added, again.Pending)
+			require.Equal(t, row.Removed, again.Missing)
+			require.Equal(t, row.Changes, again.Changes)
+		})
+	}
+}
+
+func TestBusinessCatalogRejectsInvalidSelections(t *testing.T) {
+	for _, selection := range []CatalogSyncRequest{
+		{},
+		{Added: []string{"gpt-6.3-sol", "gpt-6.3-sol"}},
+		{Removed: []string{"gpt-5.6", "gpt-5.6"}},
+		{Added: []string{"gpt-5.6"}},
+		{Removed: []string{"gpt-6.3-sol"}},
+		{Removed: []string{"local-alias"}},
+		{Added: []string{"gpt-6.3-sol"}, Removed: []string{"gpt-6"}},
+	} {
+		svc, store, client, req := catalogActionFixture(t, catalogNewList)
+		selection.CheckedAt = req.CheckedAt
+		_, err := svc.CheckBusinessCatalog(context.Background(), 1, &selection)
+		require.ErrorIs(t, err, ErrCatalogChanged)
+		require.Empty(t, client.requests)
+		require.Nil(t, store.saved)
+		require.Nil(t, store.mapping)
+	}
+	// A different unselected item changed after preview. Do not accept the old selection.
+	svc, store, _, req := catalogActionFixture(t, `{"data":[{"id":"gpt-6"},{"id":"gpt-6.3-sol"},{"id":"gpt-5.6"}]}`)
+	req.Removed = nil
+	_, err := svc.CheckBusinessCatalog(context.Background(), 1, req)
+	require.ErrorIs(t, err, ErrCatalogChanged)
+	require.Nil(t, store.mapping)
+	require.NotNil(t, store.saved)
+}
+
 func TestBusinessCatalogRejectsStaleOrUnsafeSync(t *testing.T) {
 	for _, body := range []string{"", `{"data":[]}`, `{"data":[{"id":"gpt-6"}],"has_more":true}`, `{"data":[{"id":"unknown"}]}`, `{"data":[{"id":"gpt-6"},{"id":"gpt-6.4"}]}`, `{"data":[{"id":"gpt-image-2"}]}`} {
 		svc, r, _, req := catalogActionFixture(t, body)
