@@ -1770,6 +1770,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.OpenAIAutoResetCredit7dDisabledExtraKey,
 		service.OpenAIAutoResetCreditStateExtraKey,
 		"model_rate_limits",
+		service.CatalogProbeEnabledKey,
+		service.CatalogProbeKey,
 		service.UpstreamBillingProbeExtraKey,
 		service.GrokMediaEligibleExtraKey,
 		"grok_billing_snapshot",
@@ -1778,6 +1780,13 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 	filtered := make(map[string]any)
 	for _, key := range keys {
 		if value, ok := extra[key]; ok && value != nil {
+			if key == service.CatalogProbeKey {
+				snap, _ := value.(map[string]any)
+				if snap["paused"] == nil {
+					continue
+				}
+				value = map[string]any{"paused": snap["paused"], "until": snap["until"]}
+			}
 			if key == service.UpstreamBillingProbeExtraKey {
 				filteredProbe := filterSchedulerUpstreamBillingProbe(value)
 				if filteredProbe == nil {

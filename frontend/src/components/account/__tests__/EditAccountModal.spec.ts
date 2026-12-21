@@ -338,6 +338,33 @@ describe('EditAccountModal', () => {
 
   afterEach(() => vi.useRealTimers())
 
+  it('saves hourly catalog checks independently of passthrough and discards stale results', async () => {
+    const account = buildAccount()
+    account.platform = 'anthropic'
+    account.credentials = { base_url: 'https://api.anthropic.com' }
+    account.credentials_status = { has_api_key: true }
+    account.extra = { upstream_catalog_probe: { status: 'ok' } }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const toggle = wrapper.get('[data-testid="catalog-probe"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const extra = updateAccountMock.mock.calls[0]?.[1]?.extra
+    expect(extra.upstream_catalog_probe_enabled).toBe(true)
+    expect(extra.upstream_catalog_probe).toBeUndefined()
+    expect(extra.anthropic_passthrough).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not offer API key probes for OAuth', () => {
+    const wrapper = mountModal(buildOpenAIOAuthParentAccount())
+    expect(wrapper.find('[data-testid="catalog-probe"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('uses the saved connection until the administrator changes the upstream', async () => {
     const account = buildAccount()
     account.notes = 'local notes'

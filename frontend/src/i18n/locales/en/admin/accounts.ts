@@ -859,6 +859,15 @@ export default {
         noResponseBody: 'No response body from server'
       },
       anthropic: {
+        catalogProbe: 'Check model list hourly',
+        catalogAuto: 'Temporarily skip verified models missing twice in a row. Returning models resume automatically. Review additions manually.',
+        catalogObserve: 'Compare lists only. Routing and billing stay unchanged.',
+        catalogWaiting: 'Awaiting first check',
+        catalogOK: '{count} models found',
+        catalogFailed: 'No complete list received. Settings retained.',
+        catalogPending: 'Not configured locally',
+        catalogMissing: 'Not listed upstream',
+        catalogPaused: 'Temporarily skipped',
         apiKeyPassthrough: 'Auto passthrough (auth only)',
         apiKeyPassthroughDesc:
           'Only applies to Anthropic API Key accounts. When enabled, messages/count_tokens are forwarded in passthrough mode with auth replacement only, while billing/concurrency/audit and safety filtering are preserved. Disable to roll back immediately.',

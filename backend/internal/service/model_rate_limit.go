@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"strings"
 	"time"
@@ -184,7 +185,7 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 			keys = append(keys, openAIImageGenerationRateLimitKey)
 		}
 	case PlatformAnthropic:
-		if isAnthropicFableModel(modelKey) && modelKey != anthropicFableRateLimitKey {
+		if isAnthropicFableModel(modelKey) && modelKey != anthropicFableRateLimitKey && !a.fableBaseModelOnly404() {
 			keys = append(keys, anthropicFableRateLimitKey)
 		}
 	case PlatformCline:
@@ -193,6 +194,15 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		}
 	}
 	return keys
+}
+
+// The base model shares its name with the 7d_oi family quota bucket. A
+// model-specific 404 is not a family quota event.
+func (a *Account) fableBaseModelOnly404() bool {
+	reason := a.modelRateLimitReason(anthropicFableRateLimitKey)
+	var state TempUnschedState
+	return strings.HasPrefix(reason, "{") && json.Unmarshal([]byte(reason), &state) == nil &&
+		state.StatusCode == 404 && state.Scope == TempUnschedScopeModel && state.Model == anthropicFableRateLimitKey
 }
 
 // isAnthropicFableModel 判断是否为 Fable 模型家族（claude-fable-5、claude-fable-5[1m] 等变体）

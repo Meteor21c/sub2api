@@ -978,6 +978,15 @@ export default {
         noResponseBody: '服务器未返回响应体'
       },
       anthropic: {
+        catalogProbe: '每小时探测模型列表',
+        catalogAuto: '已验证的模型连续两次缺失时暂时跳过，恢复后自动启用。新增模型需手动确认。',
+        catalogObserve: '仅对比上游模型列表，不改变调度或计费。',
+        catalogWaiting: '等待首次探测',
+        catalogOK: '检测到 {count} 个模型',
+        catalogFailed: '未获取完整列表，保留原配置',
+        catalogPending: '上游有，本站未配置',
+        catalogMissing: '上游未列出',
+        catalogPaused: '暂时跳过',
         apiKeyPassthrough: '自动透传（仅替换认证）',
         apiKeyPassthroughDesc:
           '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',

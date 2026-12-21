@@ -679,7 +679,9 @@ func lockAndMergeAccountProbeExtra(
 			extra -> 'opencode_go_usage_snapshot',
 			extra -> 'grok_observed_models',
 			extra -> 'upstream_model_metadata',
-			extra -> 'upstream_billing_group_sync_enabled'
+			extra -> 'upstream_billing_group_sync_enabled',
+			extra -> 'upstream_catalog_probe',
+			extra ->> 'anthropic_apikey_auth_scheme'
 		FROM accounts
 		WHERE id = $1 AND deleted_at IS NULL
 		FOR NO KEY UPDATE
@@ -703,6 +705,8 @@ func lockAndMergeAccountProbeExtra(
 		currentEnabled                 []byte
 		currentRateSyncEnabled         []byte
 		currentGroupSyncEnabled        []byte
+		currentCatalog                 []byte
+		currentAuthScheme              sql.NullString
 		currentSnapshot                []byte
 		currentOllamaSession           []byte
 		currentOllamaAutoRefresh       []byte
@@ -728,6 +732,8 @@ func lockAndMergeAccountProbeExtra(
 		&currentGrokObservedModels,
 		&currentUpstreamModelMetadata,
 		&currentGroupSyncEnabled,
+		&currentCatalog,
+		&currentAuthScheme,
 	); err != nil {
 		return nil, err
 	}
@@ -736,6 +742,16 @@ func lockAndMergeAccountProbeExtra(
 	}
 
 	extra := copyJSONMap(normalizeJSONMap(account.Extra))
+	// Only the runner may publish observations. Discard stale edit-form data.
+	delete(extra, service.CatalogProbeKey)
+	authScheme, _ := extra["anthropic_apikey_auth_scheme"].(string)
+	if identityUnchanged && authScheme == currentAuthScheme.String && extra[service.CatalogProbeEnabledKey] == true {
+		if snapshot, ok, err := decodeAccountExtraJSON(currentCatalog); err != nil {
+			return nil, err
+		} else if ok {
+			extra[service.CatalogProbeKey] = snapshot
+		}
+	}
 	for _, key := range []string{
 		service.UpstreamBillingProbeEnabledExtraKey,
 		service.UpstreamBillingRateSyncEnabledExtraKey,
@@ -923,6 +939,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 							AND (`+opencodeGoBaseURLMatchSQLPrefix+`$1::jsonb ->> 'base_url'`+opencodeGoBaseURLMatchSQLSuffix+`) IS NOT TRUE)
 					)
 				THEN COALESCE(extra, '{}'::jsonb)
+					- 'upstream_catalog_probe'
 					- 'upstream_billing_probe'
 					- 'opencode_go_usage_auto_refresh'
 					- 'opencode_go_usage_snapshot'
@@ -942,6 +959,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 						)
 					)
 				THEN COALESCE(extra, '{}'::jsonb)
+					- 'upstream_catalog_probe'
 					- 'upstream_billing_probe'
 					- 'ollama_cloud_usage_session'
 					- 'ollama_cloud_usage_auto_refresh'
@@ -950,7 +968,7 @@ func (r *accountRepository) UpdateCredentials(ctx context.Context, id int64, cre
 				-- 身份变化，丢弃 stale 快照。
 				WHEN type = 'apikey'
 					AND credentials IS DISTINCT FROM $1::jsonb
-				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe'
+				THEN COALESCE(extra, '{}'::jsonb) - 'upstream_billing_probe' - 'upstream_catalog_probe'
 				ELSE extra
 			END,
 			updated_at = NOW()
@@ -3305,9 +3323,13 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 	}
 
 	_, changesBaseURL := updates.Credentials["base_url"]
+	_, changesMapping := updates.Credentials["model_mapping"]
+	_, changesAuth := updates.Extra["anthropic_apikey_auth_scheme"]
+	_, changesCatalog := updates.Extra[service.CatalogProbeEnabledKey]
+	resetCatalog := changesMapping || changesAuth || changesCatalog || ollamaProxyIdentityChanged != "" || len(ollamaGroupIdentityChanges) > 0
 	_, explicitTier := updates.Extra[service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
 	resetTier := changesBaseURL && !explicitTier
-	if resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
+	if resetCatalog || resetTier || len(updates.Extra) > 0 || len(ollamaGroupIdentityChanges) > 0 || len(opencodeGroupIdentityChanges) > 0 || ollamaProxyIdentityChanged != "" || updates.EnsureCodexFingerprintSeed {
 		extraExpression := "COALESCE(extra, '{}'::jsonb)"
 		if resetTier {
 			extraExpression = "(CASE WHEN platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM (" + credentialPlaceholder + "::jsonb ->> 'base_url') THEN " + extraExpression + " - '" + service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey + "' ELSE " + extraExpression + " END)"
@@ -3396,6 +3418,9 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 		}
 		if len(caseBranches) > 0 {
 			extraExpression = "CASE" + strings.Join(caseBranches, "") + " ELSE " + extraExpression + " END"
+		}
+		if _, supplied := updates.Extra[service.CatalogProbeKey]; supplied || resetCatalog {
+			extraExpression = "(" + extraExpression + ") - 'upstream_catalog_probe'"
 		}
 		if updates.EnsureCodexFingerprintSeed {
 			extraExpression = ensureCodexFingerprintSeedSQL(extraExpression)
@@ -4240,7 +4265,7 @@ func (r *accountRepository) RevertProxyFallback(ctx context.Context, accountID i
 	res, err := r.sql.ExecContext(ctx, `
 		UPDATE accounts SET
 			extra=CASE WHEN type='apikey' AND proxy_id IS DISTINCT FROM proxy_fallback_origin_id
-				THEN extra - 'upstream_billing_probe' ELSE extra END,
+				THEN extra - 'upstream_billing_probe' - 'upstream_catalog_probe' ELSE extra END,
 			proxy_id=proxy_fallback_origin_id, proxy_fallback_origin_id=NULL, updated_at=NOW()
 		WHERE id=$1 AND proxy_fallback_origin_id IS NOT NULL AND deleted_at IS NULL`, accountID)
 	if err != nil {

@@ -2492,6 +2492,13 @@
         </template>
       </section>
 
+      <AccountCatalogProbe
+        v-if="canProbeCatalog"
+        v-model="catalogProbeEnabled"
+        :automatic="account.platform === 'anthropic'"
+        :snapshot="account.extra?.upstream_catalog_probe"
+      />
+
       <!-- Anthropic API Key 自动透传开关 -->
       <div
         v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
@@ -3644,6 +3651,7 @@ import {
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
 import Toggle from '@/components/common/Toggle.vue'
+import AccountCatalogProbe from './AccountCatalogProbe.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
@@ -3891,6 +3899,10 @@ const submitting = ref(false)
 const editBaseUrl = ref('https://api.anthropic.com')
 const editApiKey = ref('')
 const hajimiVideoPrices = ref<HajimiPriceDraft>({})
+const catalogProbeEnabled = ref(false)
+const canProbeCatalog = computed(() => props.account?.type === 'apikey' &&
+  (['anthropic', 'openai', 'grok', 'gemini'].includes(props.account.platform) || isMultiProtocolApiKeyPlatform(props.account.platform)) &&
+  !isHajimiVideoAccount.value)
 const isHajimiVideoAccount = computed(() =>
   props.account?.platform === 'grok' && props.account.type === 'apikey' && isHajimiVideoBaseUrl(editBaseUrl.value)
 )
@@ -4979,6 +4991,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   mixedScheduling.value = false
   allowOverages.value = false
 	const extra = newAccount.extra as Record<string, unknown> | undefined
+  catalogProbeEnabled.value = extra?.upstream_catalog_probe_enabled === true
 	hajimiVideoPrices.value = readHajimiVideoPrices(extra)
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
@@ -6913,6 +6926,14 @@ const handleSubmit = async () => {
         const currentExtra = (updatePayload.extra as Record<string, unknown>) || props.account.extra || {}
         updatePayload.extra = { ...currentExtra, [HAJIMI_VIDEO_PRICES_KEY]: prices }
       }
+    }
+
+    if (canProbeCatalog.value) {
+      const extra: Record<string, unknown> = { ...(updatePayload.extra || props.account.extra || {}) }
+      delete extra.upstream_catalog_probe
+      if (catalogProbeEnabled.value) extra.upstream_catalog_probe_enabled = true
+      else delete extra.upstream_catalog_probe_enabled
+      updatePayload.extra = extra
     }
 
     if (
