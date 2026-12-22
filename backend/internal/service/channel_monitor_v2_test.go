@@ -189,6 +189,10 @@ func TestChannelMonitorV2ErrorTaxonomyPriority(t *testing.T) {
 	}{
 		{"cyber", ChannelMonitorV2ErrorInput{ErrorType: "cyber_policy", StatusCode: 200}, "content_policy"},
 		{"auth before forbidden", ChannelMonitorV2ErrorInput{StatusCode: 403, Message: "invalid API key"}, "authentication"},
+		{"local balance rejection", ChannelMonitorV2ErrorInput{ErrorOwner: "client", StatusCode: 403, Message: "Insufficient account balance"}, "quota_or_balance"},
+		{"local balance error code", ChannelMonitorV2ErrorInput{ErrorOwner: "client", StatusCode: 403, Message: "INSUFFICIENT_BALANCE"}, "quota_or_balance"},
+		{"upstream forbidden with same message", ChannelMonitorV2ErrorInput{ErrorOwner: "provider", StatusCode: 403, UpstreamStatusCode: 403, Message: "Insufficient account balance"}, "upstream_forbidden"},
+		{"unrelated local forbidden", ChannelMonitorV2ErrorInput{ErrorOwner: "client", StatusCode: 403, Message: "Access denied"}, "upstream_forbidden"},
 		{"context", ChannelMonitorV2ErrorInput{Message: "maximum prompt length exceeded"}, "context_limit"},
 		{"unsupported", ChannelMonitorV2ErrorInput{Message: "not supported by any configured account"}, "model_unsupported"},
 		{"pool", ChannelMonitorV2ErrorInput{Message: "No available accounts"}, "account_pool_unavailable"},
