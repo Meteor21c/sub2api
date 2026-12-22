@@ -178,13 +178,13 @@ func TestP1_RemainingGatewaysFailClosedOnUnpricedModels(t *testing.T) {
 			Platform:    PlatformTypeSafe,
 			Type:        AccountTypeAPIKey,
 			Status:      StatusActive,
-			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://typesafe.example.com", "model_mapping": map[string]any{"jev-latest": "jev-unpriced-99"}},
+			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://typesafe.example.com", "model_mapping": map[string]any{"systemone-unpriced-99": "systemone-unpriced-99"}},
 		}
-		body := []byte(`{"model":"jev-unpriced-99","messages":[{"role":"user","content":"hi"}]}`)
+		body := []byte(`{"model":"systemone-unpriced-99","messages":[{"role":"user","content":"hi"}]}`)
 		c, rec, ctx := pricingPreflightContext("/v1/messages", body, group)
 
-		_, err := gw.ForwardSystemOne(ctx, c, account, body, "jev-unpriced-99")
-		assertPricingPreflightRejected(t, c, upstream, rec, err, "jev-unpriced-99")
+		_, err := gw.ForwardSystemOne(ctx, c, account, body, "systemone-unpriced-99")
+		assertPricingPreflightRejected(t, c, upstream, rec, err, "systemone-unpriced-99")
 	})
 }
 
