@@ -19,6 +19,9 @@ export interface VersionInfo {
   cached: boolean
   warning?: string
   build_type: string // "source" for manual builds, "release" for CI builds
+  distribution?: 'meteor'
+  meteor_release_status?: 'published' | 'unpublished' | 'unavailable'
+  upstream_latest_version?: string
 }
 
 /**

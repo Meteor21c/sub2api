@@ -101,6 +101,9 @@ type ChannelMonitorV2Metric struct {
 	TPM                      float64                 `json:"tpm"`
 	ErrorRate                float64                 `json:"error_rate"`
 	SuccessRate              float64                 `json:"success_rate"`
+	Availability             *float64                `json:"availability"`
+	OnlyIgnoredErrors        bool                    `json:"only_ignored_errors,omitempty"`
+	IgnoredErrorRequests     int64                   `json:"-"`
 	CacheRate                float64                 `json:"cache_rate"`
 	CacheRateNumerator       int64                   `json:"cache_rate_numerator"`
 	CacheRateDenominator     int64                   `json:"cache_rate_denominator"`
@@ -108,6 +111,13 @@ type ChannelMonitorV2Metric struct {
 	Duration                 ChannelMonitorV2Latency `json:"duration"`
 	UpstreamAffectedRequests *int64                  `json:"upstream_affected_requests,omitempty"`
 	UpstreamAttemptCount     *int64                  `json:"upstream_attempt_count,omitempty"`
+}
+
+func (m ChannelMonitorV2Metric) EligibleRequestCount() int64 {
+	if m.IgnoredErrorRequests >= m.RequestCount {
+		return 0
+	}
+	return m.RequestCount - m.IgnoredErrorRequests
 }
 
 type ChannelMonitorV2Latency struct {
@@ -972,7 +982,7 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 		Overall: "unknown", ErrorRate: "unknown", TTFT: "unknown", Cache: "unknown",
 		MinimumSample: thresholds.MinimumSample, Thresholds: thresholds,
 	}
-	if metrics.RequestCount < result.MinimumSample {
+	if metrics.EligibleRequestCount() < result.MinimumSample {
 		return result
 	}
 
@@ -983,12 +993,10 @@ func ChannelMonitorV2HealthForWithThresholds(metrics ChannelMonitorV2Metric, thr
 	}
 	parts := make([]scored, 0, 3)
 
-	if metrics.RequestCount >= result.MinimumSample {
-		s := errorRateScore(metrics.ErrorRate, thresholds.CriticalErrorRate)
-		result.ErrorRateScore = &s
-		result.ErrorRate = healthBand(metrics.ErrorRate, thresholds.WarningErrorRate, thresholds.CriticalErrorRate)
-		parts = append(parts, scored{score: s, weight: thresholds.ErrorWeight, band: result.ErrorRate})
-	}
+	s := errorRateScore(metrics.ErrorRate, thresholds.CriticalErrorRate)
+	result.ErrorRateScore = &s
+	result.ErrorRate = healthBand(metrics.ErrorRate, thresholds.WarningErrorRate, thresholds.CriticalErrorRate)
+	parts = append(parts, scored{score: s, weight: thresholds.ErrorWeight, band: result.ErrorRate})
 	// Prefer p50 for TTFT scoring; fall back to p95 only if p50 is missing.
 	if metrics.TTFT.SampleCount >= result.MinimumSample {
 		var ttftMs *int64

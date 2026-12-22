@@ -43,6 +43,38 @@ func (h *BusinessMonitorHandler) Catalog(c *gin.Context) {
 func (h *BusinessMonitorHandler) ProbeCatalog(c *gin.Context) { h.checkCatalog(c, false) }
 func (h *BusinessMonitorHandler) SyncCatalog(c *gin.Context)  { h.checkCatalog(c, true) }
 
+func (h *BusinessMonitorHandler) PreviewCatalogVisibility(c *gin.Context) {
+	if !h.authorize(c) {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "账号无效")
+		return
+	}
+	var req struct {
+		CheckedAt string   `json:"checked_at" binding:"required,max=40"`
+		Models    []string `json:"models" binding:"required,min=1,max=256,dive,required,max=160"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "请选择要预览的新增模型")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	preview, err := h.gateway.PreviewBusinessCatalogVisibility(ctx, id, req.CheckedAt, req.Models)
+	if err == service.ErrCatalogChanged {
+		response.Error(c, http.StatusConflict, "账号或模型列表已变化，请刷新后重新选择")
+		return
+	}
+	if err != nil {
+		response.Error(c, http.StatusServiceUnavailable, "暂时无法预览客户侧模型列表")
+		return
+	}
+	response.Success(c, preview)
+}
+
 func (h *BusinessMonitorHandler) checkCatalog(c *gin.Context, syncMapping bool) {
 	if !h.authorize(c) {
 		return

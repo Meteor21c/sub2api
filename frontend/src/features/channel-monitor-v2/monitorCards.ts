@@ -1,7 +1,7 @@
 import type { CardState, MonitorCard, MonitorCardMetrics, MonitorCoverage, MonitorRange } from '@/api/channelMonitorV2'
 
 export const cardRanges = ['90m', '24h', '7d', '30d'] as const
-export const cardStates: CardState[] = ['healthy', 'warning', 'critical', 'unknown', 'empty']
+export const cardStates: CardState[] = ['healthy', 'warning', 'critical', 'unknown', 'no_eligible_samples', 'empty']
 
 export function cardRange(value: unknown): MonitorRange {
   return cardRanges.find(range => range === value) ?? '90m'

@@ -937,10 +937,11 @@ func (r *channelMonitorV2Repository) GetUsers(ctx context.Context, filter servic
 		metrics := acc.metric(minutes, false)
 		if ignoreRatio > 0 && metrics.ErrorRequests > 0 {
 			approxIgnored := int64(float64(metrics.ErrorRequests)*ignoreRatio + 0.5)
-			applyIgnoredErrors(&metrics, approxIgnored)
+			// Keep the ranking's existing estimate. Aggregate error categories
+			// cannot identify which requests were excluded for any one user.
+			metrics.ErrorRate = float64(metrics.ErrorRequests-approxIgnored) / float64(metrics.RequestCount)
+			metrics.Availability = new(1 - metrics.ErrorRate)
 		}
-		// Recompute health after rate adjustment.
-		// (metric() does not attach health; callers that need it recompute.)
 		items = append(items, service.ChannelMonitorV2UserRow{UserID: &id, Email: m.email, Username: m.username, DisplayLabel: label, CanDrilldown: admin, Metrics: metrics})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Metrics.RequestCount > items[j].Metrics.RequestCount })
@@ -1358,9 +1359,9 @@ func (a *metricAccumulator) metric(minutes float64, admin bool) service.ChannelM
 	}
 	m := service.ChannelMonitorV2Metric{SuccessRequests: a.success, ErrorRequests: a.errors, RequestCount: requests, InputTokens: a.input, OutputTokens: a.output, CacheCreationTokens: a.cacheCreation, CacheReadTokens: a.cacheRead, TokenCount: tokens, RPM: float64(requests) / minutes, TPM: float64(tokens) / minutes, CacheRateNumerator: a.cacheRead, CacheRateDenominator: denom, TTFT: latencyMetric(a.ttftSum, a.ttftCount, a.hist["ttft"]), Duration: latencyMetric(a.durationSum, a.durationCount, a.hist["duration"])}
 	if requests > 0 {
-		m.ErrorRate = float64(a.errors) / float64(requests)
 		m.SuccessRate = float64(a.success) / float64(requests)
 	}
+	applyIgnoredErrors(&m, 0)
 	if denom > 0 {
 		m.CacheRate = float64(a.cacheRead) / float64(denom)
 	}
@@ -1406,33 +1407,22 @@ func histPercentile(hist map[int64]int64, p float64) *int64 {
 	return &v
 }
 
-// applyIgnoredErrors rewrites ErrorRate so ignored categories do not inflate the
-// scored error rate used by health. Absolute ErrorRequests / RequestCount stay
-// for volume/RPM. SuccessRate remains true success/request (ignored errors are
-// not treated as successes).
+// applyIgnoredErrors calculates availability from eligible requests. Raw
+// request totals, success rate and throughput retain all observed traffic.
 func applyIgnoredErrors(m *service.ChannelMonitorV2Metric, ignoredCount int64) {
-	if m == nil || ignoredCount <= 0 || m.RequestCount <= 0 {
+	if m == nil {
 		return
 	}
-	if ignoredCount > m.ErrorRequests {
-		ignoredCount = m.ErrorRequests
+	m.IgnoredErrorRequests = max(0, min(ignoredCount, m.ErrorRequests, m.RequestCount))
+	eligible := m.EligibleRequestCount()
+	m.OnlyIgnoredErrors = m.RequestCount > 0 && eligible == 0
+	if eligible == 0 {
+		m.ErrorRate = 0
+		m.Availability = nil
+		return
 	}
-	countedErrors := m.ErrorRequests - ignoredCount
-	if countedErrors < 0 {
-		countedErrors = 0
-	}
-	m.ErrorRate = float64(countedErrors) / float64(m.RequestCount)
-	// Keep SuccessRate = SuccessRequests / RequestCount when absolute success is
-	// known; fall back to residual only if SuccessRequests was never populated.
-	if m.SuccessRequests > 0 || m.ErrorRequests >= m.RequestCount {
-		m.SuccessRate = float64(m.SuccessRequests) / float64(m.RequestCount)
-	}
-	if m.SuccessRate < 0 {
-		m.SuccessRate = 0
-	}
-	if m.SuccessRate > 1 {
-		m.SuccessRate = 1
-	}
+	m.ErrorRate = float64(m.ErrorRequests-m.IgnoredErrorRequests) / float64(eligible)
+	m.Availability = new(1 - m.ErrorRate)
 }
 
 // loadIgnoredErrorCounts returns per-bucket and total ignored error request counts

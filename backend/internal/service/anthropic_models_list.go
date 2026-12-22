@@ -15,6 +15,10 @@ func (s *GatewayService) ExpandAnthropicLongContextModels(ctx context.Context, g
 	if err != nil {
 		return models
 	}
+	return expandAnthropicLongContextModels(group, models, accounts)
+}
+
+func expandAnthropicLongContextModels(group *Group, models []string, accounts []Account) []string {
 	result := cloneStringSlice(models)
 	seen := make(map[string]bool, len(models))
 	for _, model := range models {

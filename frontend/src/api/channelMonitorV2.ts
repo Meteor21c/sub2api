@@ -41,6 +41,9 @@ export interface MonitorMetric {
   rpm: number
   tpm: number
   error_rate: number
+  /** Availability after configured exclusions. Null when no eligible requests exist. */
+  availability?: number | null
+  only_ignored_errors?: boolean
   cache_rate: number
   cache_rate_numerator: number
   cache_rate_denominator: number
@@ -175,7 +178,7 @@ export interface MonitorMatrixResponse {
   items: MonitorMatrixRow[]
 }
 
-export type CardState = HealthState | 'empty'
+export type CardState = HealthState | 'empty' | 'no_eligible_samples'
 
 export interface MonitorCardMetrics {
   state: CardState

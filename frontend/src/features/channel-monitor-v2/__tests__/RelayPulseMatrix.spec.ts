@@ -13,6 +13,7 @@ const i18nT = (key: string, params?: Record<string, unknown>) => {
     'channelMonitorV2.matrix.scoreLine': '评分 {score}',
     'channelMonitorV2.metrics.successRateValue': '成功率 {value}',
     'channelMonitorV2.metrics.errorRateValue': '错误率 {value}',
+    'channelMonitorV2.metrics.noEligibleSamples': '无有效样本',
     'channelMonitorV2.metrics.rpmValue': 'RPM {value}',
     'channelMonitorV2.metrics.tpmValue': 'TPM {value}',
     'channelMonitorV2.metrics.tpsValue': '每秒 Token {value}',
@@ -139,6 +140,36 @@ describe('RelayPulseMatrix', () => {
     // No click-to-open modal
     await cells[0].trigger('click')
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  })
+
+  it('shows that a redacted bucket has no eligible samples without implying full availability', () => {
+    const onlyIgnored: MonitorMetric = { ...metrics(0), availability: null, only_ignored_errors: true, rpm: 0, tpm: 0 }
+    const unknown: MonitorHealth = { overall: 'unknown', error_rate: 'unknown', ttft: 'unknown', minimum_sample: 5 }
+    const wrapper = mount(RelayPulseMatrix, {
+      props: {
+        rows: [{
+          platform: 'openai', group_id: 7, metrics: onlyIgnored, health: unknown,
+          buckets: [{ bucket_start: '2026-08-01T00:00:00Z', metrics: onlyIgnored, health: unknown }],
+        }],
+        coverage: {
+          requested_start: '2026-08-01T00:00:00Z',
+          requested_end: '2026-08-01T00:02:00Z',
+          coverage_start: '2026-08-01T00:00:00Z',
+          data_through: '2026-08-01T00:02:00Z',
+          computed_at: '2026-08-01T00:02:00Z',
+          aggregation_lag_seconds: 0,
+          coverage_complete: true,
+          bucket_seconds: 60,
+        },
+        healthMode: 'success',
+        showThroughput: false,
+      },
+    })
+    const cells = wrapper.findAll('.pulse-cell')
+    expect(cells[0].attributes('aria-label')).toContain('无有效样本')
+    expect(cells[0].attributes('aria-label')).not.toContain('100.0%')
+    expect(cells[0].classes()).toContain('health-unknown')
+    expect(cells[1].attributes('aria-label')).toContain('无流量')
   })
 })
 

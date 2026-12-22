@@ -96,6 +96,7 @@
             </label>
           </div>
         </section>
+        <CatalogVisibilityPreview :account-id="selected.id" :checked-at="selected.checked_at" :models="chosen.added" />
         <p v-if="chosen.removed.length" class="text-sm text-rose-700 dark:text-rose-400">移除后，此账号将不再接收对应模型的请求。</p>
       </div>
       <template #footer>
@@ -116,6 +117,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { businessMonitorAPI, type CatalogAccount } from '@/api/admin/businessMonitor'
 import { businessTime } from './businessMonitorFormatting'
 import CatalogDelta from './CatalogDelta.vue'
+import CatalogVisibilityPreview from './CatalogVisibilityPreview.vue'
 
 const rows = ref<CatalogAccount[]>([])
 const selected = ref<CatalogAccount | null>(null)

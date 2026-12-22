@@ -138,12 +138,26 @@ export interface CatalogAccount {
   changes?: { at: string, synced?: boolean, added?: string[], removed?: string[] }[]
 }
 
+export interface CatalogModelVisibility {
+  model: string
+  groups: {
+    group_id: number
+    name: string
+    status: 'visible' | 'already_visible' | 'allowlist' | 'channel_pricing' | 'platform' | 'disabled' | 'dynamic' | 'not_listed'
+  }[]
+}
+
 export const businessMonitorAPI = {
   async getCatalog(): Promise<CatalogAccount[]> {
     return (await apiClient.get('/admin/business-monitor/catalog')).data
   },
   async probeCatalog(id: number): Promise<CatalogAccount> {
     return (await apiClient.post(`/admin/business-monitor/catalog/${id}/probe`, {}, { timeout: 18000 })).data
+  },
+  async previewCatalogVisibility(id: number, checkedAt: string, models: string[], signal?: AbortSignal): Promise<CatalogModelVisibility[]> {
+    return (await apiClient.post(`/admin/business-monitor/catalog/${id}/visibility`, {
+      checked_at: checkedAt, models
+    }, { signal, timeout: 8000 })).data
   },
   async syncCatalog(id: number, selection: { checked_at: string, added: string[], removed: string[] }): Promise<CatalogAccount> {
     return (await apiClient.post(`/admin/business-monitor/catalog/${id}/sync`, selection, { timeout: 18000 })).data

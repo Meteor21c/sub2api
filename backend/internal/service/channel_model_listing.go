@@ -94,19 +94,14 @@ func (s *GatewayService) compositeChannelModelFilter(
 	groupID int64,
 	endpoint string,
 ) ChannelModelFilter {
-	var enabledRoutes []CompositeModelRoute
+	var routes []CompositeModelRoute
 	routesLoaded := true
 	if s.compositeResolver != nil && s.compositeResolver.repo != nil {
 		rawRoutes, err := s.compositeResolver.repo.ListByGroup(ctx, groupID, false)
 		if err != nil {
 			routesLoaded = false
 		} else {
-			enabledRoutes = make([]CompositeModelRoute, 0, len(rawRoutes))
-			for _, route := range rawRoutes {
-				if route.Enabled {
-					enabledRoutes = append(enabledRoutes, route)
-				}
-			}
+			routes = rawRoutes
 		}
 	}
 
@@ -117,6 +112,17 @@ func (s *GatewayService) compositeChannelModelFilter(
 		accounts, err = s.accountRepo.ListModelAvailabilityCandidates(ctx, &groupID, compositeOwnershipQueryPlatforms(), false)
 		if err != nil {
 			accountsLoaded = false
+		}
+	}
+
+	return compositeChannelModelFilterForSnapshots(lk, groupID, endpoint, routes, routesLoaded, accounts, accountsLoaded)
+}
+
+func compositeChannelModelFilterForSnapshots(lk *channelLookup, groupID int64, endpoint string, routes []CompositeModelRoute, routesLoaded bool, accounts []Account, accountsLoaded bool) ChannelModelFilter {
+	enabledRoutes := make([]CompositeModelRoute, 0, len(routes))
+	for _, route := range routes {
+		if route.Enabled {
+			enabledRoutes = append(enabledRoutes, route)
 		}
 	}
 

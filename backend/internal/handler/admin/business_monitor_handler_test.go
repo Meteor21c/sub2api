@@ -56,7 +56,7 @@ func TestBusinessMonitorOwnerSession(t *testing.T) {
 func TestBusinessMonitorCatalogRequiresOwnerJWT(t *testing.T) {
 	t.Setenv("BUSINESS_MONITOR_OWNER_ID", "7")
 	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil), nil, nil)
-	for _, fn := range []gin.HandlerFunc{h.Catalog, h.ProbeCatalog, h.SyncCatalog} {
+	for _, fn := range []gin.HandlerFunc{h.Catalog, h.ProbeCatalog, h.SyncCatalog, h.PreviewCatalogVisibility} {
 		for _, tc := range []struct {
 			id     int64
 			method string
@@ -71,6 +71,28 @@ func TestBusinessMonitorCatalogRequiresOwnerJWT(t *testing.T) {
 			if w.Code != http.StatusForbidden || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("unexpected catalog access %d", w.Code)
 			}
+		}
+	}
+}
+
+func TestBusinessMonitorCatalogVisibilityValidatesInput(t *testing.T) {
+	t.Setenv("BUSINESS_MONITOR_OWNER_ID", "7")
+	h := NewBusinessMonitorHandler(service.NewBusinessMonitorService(nil), nil, nil)
+	for _, body := range []string{
+		`{}`,
+		`{"checked_at":"2026-12-21T09:00:00Z","models":[]}`,
+		`{"checked_at":"2026-12-21T09:00:00Z","models":[""]}`,
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/catalog/1/visibility", strings.NewReader(body))
+		c.Params = gin.Params{{Key: "id", Value: "1"}}
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Set(string(middleware.ContextKeyUserRole), "admin")
+		c.Set("auth_method", "jwt")
+		h.PreviewCatalogVisibility(c)
+		if w.Code != http.StatusBadRequest || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected validation response %d for %q", w.Code, body)
 		}
 	}
 }

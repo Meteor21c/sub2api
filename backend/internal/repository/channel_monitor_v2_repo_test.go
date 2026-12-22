@@ -446,7 +446,10 @@ func TestApplyIgnoredErrorsAdjustsRatesKeepsAbsoluteVolume(t *testing.T) {
 	applyIgnoredErrors(&m, 5)
 	require.Equal(t, int64(100), m.RequestCount)
 	require.Equal(t, int64(20), m.ErrorRequests)
-	require.InDelta(t, 0.15, m.ErrorRate, 0.0001)
+	require.Equal(t, int64(95), m.EligibleRequestCount())
+	require.InDelta(t, 15.0/95.0, m.ErrorRate, 0.0001)
+	require.NotNil(t, m.Availability)
+	require.InDelta(t, 80.0/95.0, *m.Availability, 0.0001)
 	require.InDelta(t, 0.80, m.SuccessRate, 0.0001)
 
 	// Clamp ignored > errors: scored error_rate → 0; success stays true ratio.
@@ -454,12 +457,31 @@ func TestApplyIgnoredErrorsAdjustsRatesKeepsAbsoluteVolume(t *testing.T) {
 	applyIgnoredErrors(&m2, 99)
 	require.InDelta(t, 0.0, m2.ErrorRate, 0.0001)
 	require.InDelta(t, 0.8, m2.SuccessRate, 0.0001)
+	require.Equal(t, int64(8), m2.EligibleRequestCount())
 
 	// No-op when ignored is zero
 	m3 := service.ChannelMonitorV2Metric{RequestCount: 10, ErrorRequests: 2, SuccessRequests: 8, ErrorRate: 0.2, SuccessRate: 0.8}
 	applyIgnoredErrors(&m3, 0)
 	require.InDelta(t, 0.2, m3.ErrorRate, 0.0001)
 	require.InDelta(t, 0.8, m3.SuccessRate, 0.0001)
+}
+
+func TestApplyIgnoredErrorsOnlyExcludedTrafficHasNoAvailability(t *testing.T) {
+	m := service.ChannelMonitorV2Metric{RequestCount: 51, ErrorRequests: 51, RPM: 10}
+	applyIgnoredErrors(&m, 51)
+	require.Equal(t, int64(51), m.RequestCount)
+	require.Equal(t, int64(51), m.ErrorRequests)
+	require.Equal(t, float64(10), m.RPM)
+	require.True(t, m.OnlyIgnoredErrors)
+	require.Nil(t, m.Availability)
+	require.Equal(t, "unknown", service.ChannelMonitorV2HealthFor(m).Overall)
+
+	applyIgnoredErrors(&m, 49)
+	require.False(t, m.OnlyIgnoredErrors)
+	require.NotNil(t, m.Availability)
+	require.Zero(t, *m.Availability)
+	require.InDelta(t, 1, m.ErrorRate, 0.0001)
+	require.Equal(t, "unknown", service.ChannelMonitorV2HealthFor(m).ErrorRate)
 }
 
 func TestRedactChannelMonitorV2MetricZerosVolume(t *testing.T) {

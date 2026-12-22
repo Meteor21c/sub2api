@@ -208,8 +208,8 @@
       >
         <MetricCell
           :label="t('channelMonitorV2.metrics.successRate')"
-          :value="formatPercent(1 - snapshot.metrics.error_rate)"
-          :detail="t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(snapshot.metrics.error_rate) })"
+          :value="formatMonitorAvailability(snapshot.metrics)"
+          :detail="errorRateDetail(snapshot.metrics)"
           :state="snapshot.health.error_rate"
         />
         <MetricCell
@@ -324,8 +324,8 @@
                     </div>
                   </td>
                   <td>
-                    <span class="block">{{ formatPercent(1 - row.metrics.error_rate) }}</span>
-                    <small class="text-xs text-gray-400">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
+                    <span class="block">{{ formatMonitorAvailability(row.metrics) }}</span>
+                    <small class="text-xs text-gray-400">{{ errorRateDetail(row.metrics) }}</small>
                   </td>
                   <td>
                     <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
@@ -396,7 +396,7 @@
                 <tr>
                   <th class="w-16">{{ t('channelMonitorV2.table.rank') }}</th>
                   <th>{{ t('channelMonitorV2.table.user') }}</th>
-                  <th>{{ t('channelMonitorV2.metrics.successRate') }}</th>
+                  <th>{{ t('channelMonitorV2.metrics.estimatedSuccessRate') }}</th>
                   <th>{{ t('channelMonitorV2.metrics.ttftP50') }}</th>
                   <th v-if="showThroughput">{{ t('channelMonitorV2.metrics.tps') }}</th>
                   <th>{{ t('channelMonitorV2.metrics.cacheRate') }}</th>
@@ -425,8 +425,8 @@
                     </strong>
                   </td>
                   <td>
-                    <span class="block">{{ formatPercent(1 - row.metrics.error_rate) }}</span>
-                    <small class="text-xs text-gray-400">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
+                    <span class="block">{{ formatMonitorAvailability(row.metrics) }}</span>
+                    <small class="text-xs text-gray-400">{{ errorRateDetail(row.metrics) }}</small>
                   </td>
                   <td>
                     <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
@@ -487,6 +487,7 @@ import type {
   MonitorHealth,
   MonitorMatrixGroupBy,
   MonitorMatrixResponse,
+  MonitorMetric,
   MonitorModelRow,
   MonitorRange,
   MonitorSnapshot,
@@ -495,6 +496,7 @@ import type {
 import {
   formatLatencyKpiSecondary,
   formatLatencyPrivacy,
+  formatMonitorAvailability,
   formatMonitorMs,
   formatMonitorPercent,
   formatMonitorThroughput,
@@ -848,6 +850,10 @@ function exactTps(tpm: number | null | undefined) {
 }
 function formatPercent(value: number) {
   return formatMonitorPercent(value)
+}
+function errorRateDetail(metrics: MonitorMetric) {
+  if (metrics.only_ignored_errors) return t('channelMonitorV2.metrics.noEligibleSamples')
+  return t('channelMonitorV2.metrics.errorRateValue', { value: metrics.availability === null ? '—' : formatPercent(metrics.error_rate) })
 }
 function formatMs(value: number | null) {
   return formatMonitorMs(value)

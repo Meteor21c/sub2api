@@ -172,10 +172,13 @@ onBeforeUnmount(() => {
 .channel-status :deep([data-state="warning"]) { --status-color: #e9a22f; }
 .channel-status :deep([data-state="critical"]) { --status-color: #ec6b69; }
 .channel-status :deep([data-state="unknown"]) { --status-color: #a7b9c9; }
+.channel-status :deep([data-state="no_eligible_samples"]) { --status-color: #98a4b6; }
 .channel-status :deep([data-state="empty"]) { --status-color: #d0dce5; }
 .dark .channel-status :deep([data-state="unknown"]) { --status-color: #73869b; }
+.dark .channel-status :deep([data-state="no_eligible_samples"]) { --status-color: #68788d; }
 .dark .channel-status :deep([data-state="empty"]) { --status-color: #47586d; }
 .swatch { display: block; width: 9px; height: 9px; border-radius: 3px; background: var(--status-color); }
 [data-state="unknown"] .swatch { height: 6px; }
+[data-state="no_eligible_samples"] .swatch { height: 5px; }
 [data-state="empty"] .swatch { height: 3px; }
 </style>

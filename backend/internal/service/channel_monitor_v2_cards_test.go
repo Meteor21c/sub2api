@@ -53,6 +53,7 @@ func TestChannelMonitorV2CardsProjectOnlySafeMetricsAndCurrentRate(t *testing.T)
 		Buckets: []ChannelMonitorV2TrendPoint{
 			{BucketStart: at(15, 0), Metrics: ChannelMonitorV2Metric{RequestCount: 1, ErrorRate: 1}, Health: ChannelMonitorV2Health{Overall: "unknown"}},
 			{BucketStart: at(15, 5), Metrics: ChannelMonitorV2Metric{RequestCount: 5, CacheRateDenominator: 4}, Health: ChannelMonitorV2Health{Overall: "healthy"}},
+			{BucketStart: at(15, 10), Metrics: ChannelMonitorV2Metric{RequestCount: 7, ErrorRequests: 7, IgnoredErrorRequests: 7}, Health: ChannelMonitorV2Health{Overall: "unknown"}},
 		},
 	}
 	repo := &channelMonitorV2RepoStub{
@@ -85,6 +86,8 @@ func TestChannelMonitorV2CardsProjectOnlySafeMetricsAndCurrentRate(t *testing.T)
 	require.Nil(t, c.Buckets[0].CacheRate)
 	require.Nil(t, c.Buckets[0].TTFTP50Ms)
 	require.Equal(t, 0.0, *c.Buckets[1].CacheRate)
+	require.Equal(t, "no_eligible_samples", c.Buckets[2].State)
+	require.Nil(t, c.Buckets[2].Availability)
 	b, err := json.Marshal(cards)
 	require.NoError(t, err)
 	for _, forbidden := range []string{"deleted", "request_count", "success_requests", "error_requests", "cache_rate_denominator", "user_id", "upstream", "email", "rpm", "tpm", "sample_count", "0.35", "thresholds"} {

@@ -57,5 +57,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             COMMIT=${{ github.sha }}
+            UPDATE_DISTRIBUTION=meteor
           cache-from: type=gha,scope=meteor-sub2api
           cache-to: type=gha,mode=max,scope=meteor-sub2api

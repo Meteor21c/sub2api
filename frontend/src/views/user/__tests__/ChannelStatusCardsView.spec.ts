@@ -88,6 +88,29 @@ describe('channel status cards', () => {
     page.unmount()
   })
 
+  it('distinguishes a bucket of excluded requests from no traffic', async () => {
+    const response = fixture()
+    const row = response.items[0]
+    row.summary = {
+      state: 'no_eligible_samples', availability: null, availability_state: 'unknown',
+      ttft_p50_ms: null, ttft_state: 'unknown', cache_rate: null,
+    }
+    row.buckets = [{ ...row.summary, bucket_start: '2026-12-17T06:45:00Z' }]
+    api.getCards.mockResolvedValueOnce(response)
+    const page = mountPage()
+    await flushPromises()
+    const card = page.get('.channel-card')
+    expect(card.get('.status-pill').text()).toContain('channelMonitorV2.cards.states.no_eligible_samples')
+    expect(card.get('dd').text()).toBe('—')
+    const slots = card.findAll('.segment')
+    expect(slots[0].attributes('data-state')).toBe('no_eligible_samples')
+    expect(slots[1].attributes('data-state')).toBe('empty')
+    await slots[0].trigger('click')
+    expect(card.get('[role="tooltip"]').text()).toContain('channelMonitorV2.cards.states.no_eligible_samples')
+    expect(card.text()).not.toContain('100.0%')
+    page.unmount()
+  })
+
   it('loads a single role-scoped feed and cancels old range results and timers', async () => {
     api.admin = true
     let finish!: (response: MonitorCardsResponse) => void

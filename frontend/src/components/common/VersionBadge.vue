@@ -10,7 +10,8 @@
             ? 'bg-amber-100 text-amber-700 hover:bg-amber-200 dark:bg-amber-900/30 dark:text-amber-400 dark:hover:bg-amber-900/50'
             : 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-dark-800 dark:text-dark-400 dark:hover:bg-dark-700'
         ]"
-        :title="hasUpdate ? t('version.updateAvailable') : t('version.upToDate')"
+        :title="hasUpdate ? t('version.updateAvailable') : t(isMeteor ? 'version.meteorVersions' : 'version.upToDate')"
+        :aria-expanded="dropdownOpen"
       >
         <span v-if="currentVersion" class="font-medium">v{{ currentVersion }}</span>
         <span
@@ -32,14 +33,14 @@
           v-if="dropdownOpen"
           ref="dropdownRef"
           class="absolute left-0 z-50 mt-2 overflow-hidden whitespace-normal rounded-xl border border-gray-200 bg-white shadow-lg transition-all duration-200 dark:border-dark-700 dark:bg-dark-800"
-          :class="rollbackPanelOpen && isReleaseBuild ? 'w-80' : 'w-64'"
+          :class="isMeteor || (rollbackPanelOpen && isReleaseBuild) ? 'w-80' : 'w-64'"
         >
           <!-- Header with refresh button -->
           <div
             class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-dark-700"
           >
             <span class="text-sm font-medium text-gray-700 dark:text-dark-300">{{
-              t('version.currentVersion')
+              t(isMeteor ? 'version.meteorVersions' : 'version.currentVersion')
             }}</span>
             <button
               @click="refreshVersion(true)"
@@ -75,6 +76,50 @@
                 ></path>
               </svg>
             </div>
+
+            <template v-else-if="isMeteor">
+              <dl class="divide-y divide-gray-100 dark:divide-dark-700">
+                <div class="flex items-center justify-between gap-3 pb-3">
+                  <dt class="text-sm text-gray-600 dark:text-dark-300">{{ t('version.meteorInstalled') }}</dt>
+                  <dd class="text-lg font-semibold tabular-nums text-gray-900 dark:text-white">{{ displayVersion(currentVersion) }}</dd>
+                </div>
+                <div class="flex items-center justify-between gap-3 py-3">
+                  <dt class="text-sm text-gray-600 dark:text-dark-300">{{ t('version.meteorPublished') }}</dt>
+                  <dd class="text-sm font-medium tabular-nums" :class="hasUpdate ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-white'">
+                    {{ latestVersion ? displayVersion(latestVersion) : t(meteorUnpublished ? 'version.meteorUnpublished' : 'version.releaseUnavailable') }}
+                  </dd>
+                </div>
+                <div class="flex items-center justify-between gap-3 py-3">
+                  <dt class="text-sm text-gray-600 dark:text-dark-300">{{ t('version.upstreamLatest') }}</dt>
+                  <dd class="text-sm font-medium tabular-nums text-gray-900 dark:text-white">
+                    {{ upstreamLatestVersion ? displayVersion(upstreamLatestVersion) : t('version.releaseUnavailable') }}
+                  </dd>
+                </div>
+              </dl>
+              <p class="mb-3 text-xs text-gray-500 dark:text-dark-400">{{ t('version.meteorImageManaged') }}</p>
+              <details v-if="hasBundledMeteorNotes" class="mb-3 rounded-lg bg-gray-50 px-3 py-2 dark:bg-dark-700">
+                <summary class="cursor-pointer text-xs font-medium text-primary-600 dark:text-primary-400">
+                  {{ t('version.meteorInstalledNotes', { version: displayVersion(currentVersion) }) }}
+                </summary>
+                <ul class="mt-2 list-disc space-y-1 pl-4 text-xs leading-5 text-gray-600 dark:text-dark-300">
+                  <li>{{ t('version.meteor031Upstream') }}</li>
+                  <li>{{ t('version.meteor031Availability') }}</li>
+                  <li>{{ t('version.meteor031Catalog') }}</li>
+                </ul>
+              </details>
+              <div class="flex flex-wrap gap-x-4 gap-y-2">
+                <a :href="releaseInfo?.html_url || METEOR_RELEASES" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-xs font-medium text-primary-600 hover:underline dark:text-primary-400">
+                  {{ t('version.meteorReleaseNotes') }}
+                  <Icon name="externalLink" size="xs" :stroke-width="2" />
+                </a>
+                <a :href="UPSTREAM_RELEASES" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-xs text-gray-500 hover:underline dark:text-dark-400">
+                  {{ t('version.upstreamReleaseNotes') }}
+                  <Icon name="externalLink" size="xs" :stroke-width="2" />
+                </a>
+              </div>
+            </template>
 
             <!-- Content -->
             <template v-else>
@@ -653,6 +698,8 @@ import { useClipboard } from '@/composables/useClipboard'
 import Icon from '@/components/icons/Icon.vue'
 
 const GITHUB_REPO = 'Wei-Shaw/sub2api'
+const UPSTREAM_RELEASES = `https://github.com/${GITHUB_REPO}/releases`
+const METEOR_RELEASES = 'https://github.com/Meteor21c/sub2api/releases'
 // Docker Hub image published by CI (tags carry no "v" prefix, e.g. weishaw/sub2api:0.1.146)
 const DOCKER_IMAGE = 'weishaw/sub2api'
 
@@ -677,6 +724,16 @@ const latestVersion = computed(() => appStore.latestVersion)
 const hasUpdate = computed(() => appStore.hasUpdate)
 const releaseInfo = computed(() => appStore.releaseInfo)
 const buildType = computed(() => appStore.buildType)
+const isMeteor = computed(() => appStore.releaseChannel?.distribution === 'meteor')
+const meteorUnpublished = computed(() => appStore.releaseChannel?.meteor_release_status === 'unpublished')
+const upstreamLatestVersion = computed(() => appStore.releaseChannel?.upstream_latest_version)
+const hasBundledMeteorNotes = computed(() =>
+  currentVersion.value === '0.2.31' && latestVersion.value !== currentVersion.value
+)
+
+function displayVersion(version: string) {
+  return version ? `v${version.replace(/^v/, '')}` : '—'
+}
 
 // Update process states (local to this component)
 const updating = ref(false)
@@ -753,7 +810,7 @@ async function refreshVersion(force = true) {
 }
 
 async function handleUpdate() {
-  if (updating.value) return
+  if (isMeteor.value || updating.value) return
 
   updating.value = true
   updateError.value = ''
@@ -784,7 +841,7 @@ function resetRollbackState() {
 }
 
 async function toggleRollbackPanel() {
-  if (!isAdmin.value) return
+  if (!isAdmin.value || isMeteor.value) return
   rollbackPanelOpen.value = !rollbackPanelOpen.value
   // Source builds only show a hint, no version list to fetch
   if (
@@ -798,7 +855,7 @@ async function toggleRollbackPanel() {
 }
 
 async function loadRollbackVersions() {
-  if (!isAdmin.value) return
+  if (!isAdmin.value || isMeteor.value) return
   rollbackVersionsLoading.value = true
   rollbackVersionsError.value = ''
   try {
@@ -827,7 +884,7 @@ function formatPublishedAt(publishedAt: string): string {
 }
 
 async function handleRollback() {
-  if (!isAdmin.value) return
+  if (!isAdmin.value || isMeteor.value) return
   if (rollingBack.value || !selectedRollbackVersion.value) return
 
   rollingBack.value = true

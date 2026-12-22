@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BusinessMonitorView from '../BusinessMonitorView.vue'
 import BusinessCatalogPanel from '../BusinessCatalogPanel.vue'
 
-const api = vi.hoisted(() => ({ getCatalog: vi.fn(), syncCatalog: vi.fn(), probeCatalog: vi.fn(), getReport: vi.fn(), getBalances: vi.fn() }))
+const api = vi.hoisted(() => ({ getCatalog: vi.fn(), syncCatalog: vi.fn(), probeCatalog: vi.fn(), previewCatalogVisibility: vi.fn(), getReport: vi.fn(), getBalances: vi.fn() }))
 vi.mock('@/api/admin/businessMonitor', () => ({ businessMonitorAPI: api }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('@/components/common/BaseDialog.vue', () => ({ default: { template: '<aside><slot /><slot name="footer" /></aside>' } }))
@@ -18,6 +18,7 @@ const other = { ...first, id: 13, name: 'Claude Max', changes: [], added: ['clau
 beforeEach(() => {
   vi.resetAllMocks()
   api.getCatalog.mockResolvedValue([first, second, other])
+  api.previewCatalogVisibility.mockResolvedValue([])
 })
 afterEach(() => window.history.replaceState({}, '', '/'))
 
@@ -101,6 +102,39 @@ describe('经营监测 · 模型变动', () => {
     await flushPromises()
     expect(api.probeCatalog).toHaveBeenCalledWith(12)
     expect(wrapper.text()).toContain('暂无探测异常')
+    wrapper.unmount()
+  })
+  it('shows read-only customer visibility for selected additions and ignores a closed preview', async () => {
+    const model = first.added[0]
+    api.previewCatalogVisibility.mockResolvedValueOnce([{
+      model,
+      groups: [
+        { group_id: 1, name: '体验组', status: 'visible' },
+        { group_id: 2, name: '私用组', status: 'allowlist' },
+        { group_id: 3, name: '标准组', status: 'channel_pricing' }
+      ]
+    }]).mockResolvedValueOnce([{ model, groups: [] }])
+    const wrapper = mount(BusinessCatalogPanel)
+    await flushPromises()
+    await wrapper.get('[data-account="11"] button').trigger('click')
+    expect(api.previewCatalogVisibility).not.toHaveBeenCalled()
+    await wrapper.get('aside input[value="claude-fable-5"]').setValue(true)
+    expect(api.previewCatalogVisibility).not.toHaveBeenCalled()
+    await wrapper.get(`aside input[value="${model}"]`).setValue(true)
+    await flushPromises()
+    const preview = wrapper.get('[aria-label="客户侧模型列表预览"]')
+    expect(preview.text()).toContain('体验组 · 同步后可见')
+    expect(preview.text()).toContain('私用组 · 白名单未放行')
+    expect(preview.text()).toContain('标准组 · 渠道定价未覆盖')
+    expect(api.previewCatalogVisibility).toHaveBeenCalledWith(11, first.checked_at, [model], expect.any(AbortSignal))
+    await wrapper.get('aside .btn-secondary').trigger('click')
+    expect(api.previewCatalogVisibility.mock.calls[0][3].aborted).toBe(true)
+    expect(api.syncCatalog).not.toHaveBeenCalled()
+    await wrapper.get('[data-account="11"] button').trigger('click')
+    await wrapper.get(`aside input[value="${model}"]`).setValue(true)
+    await flushPromises()
+    expect(wrapper.get('[aria-label="客户侧模型列表预览"]').text()).toContain('此账号未绑定分组')
+    expect(wrapper.text()).not.toContain('体验组')
     wrapper.unmount()
   })
   it('reloads rather than retrying when the preview has changed', async () => {

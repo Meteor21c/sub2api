@@ -42,8 +42,9 @@ func channelMonitorV2CardMetrics(m ChannelMonitorV2Metric, health ChannelMonitor
 	if m.RequestCount == 0 {
 		return ChannelMonitorV2CardMetrics{State: "empty", AvailabilityState: "unknown", TTFTState: "unknown"}
 	}
-	// ErrorRate already excludes categories ignored by the operator. Match the
-	// matrix rather than treating client cancellations as channel failures.
+	if m.EligibleRequestCount() == 0 {
+		return ChannelMonitorV2CardMetrics{State: "no_eligible_samples", AvailabilityState: "unknown", TTFTState: "unknown"}
+	}
 	available := 1 - m.ErrorRate
 	result := ChannelMonitorV2CardMetrics{
 		State: health.Overall, Availability: &available, AvailabilityState: health.ErrorRate,

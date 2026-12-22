@@ -133,6 +133,10 @@ func (h *SystemHandler) PerformUpdate(c *gin.Context) {
 func (h *SystemHandler) GetRollbackVersions(c *gin.Context) {
 	versions, err := h.updateSvc.ListRollbackVersions(c.Request.Context())
 	if err != nil {
+		if errors.Is(err, service.ErrMeteorImageManaged) {
+			response.ErrorFrom(c, err)
+			return
+		}
 		response.Error(c, http.StatusInternalServerError, err.Error())
 		return
 	}

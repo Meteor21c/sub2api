@@ -43,6 +43,7 @@ export const useAppStore = defineStore('app', () => {
   const hasUpdate = ref<boolean>(false)
   const buildType = ref<string>('source')
   const releaseInfo = ref<ReleaseInfo | null>(null)
+  const releaseChannel = ref<Pick<VersionInfo, 'distribution' | 'meteor_release_status' | 'upstream_latest_version'>>({})
 
   // Auto-incrementing ID for toasts
   let toastIdCounter = 0
@@ -249,6 +250,7 @@ export const useAppStore = defineStore('app', () => {
         has_update: hasUpdate.value,
         build_type: buildType.value,
         release_info: releaseInfo.value || undefined,
+        ...releaseChannel.value,
         cached: true
       }
     }
@@ -266,6 +268,11 @@ export const useAppStore = defineStore('app', () => {
       hasUpdate.value = data.has_update
       buildType.value = data.build_type || 'source'
       releaseInfo.value = data.release_info || null
+      releaseChannel.value = {
+        distribution: data.distribution,
+        meteor_release_status: data.meteor_release_status,
+        upstream_latest_version: data.upstream_latest_version
+      }
       versionLoaded.value = true
       return data
     } catch (error) {
@@ -463,6 +470,7 @@ export const useAppStore = defineStore('app', () => {
     hasUpdate,
     buildType,
     releaseInfo,
+    releaseChannel,
 
     // Computed
     hasActiveToasts,

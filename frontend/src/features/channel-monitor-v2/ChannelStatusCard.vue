@@ -47,7 +47,7 @@
             <span class="state-dot"></span>{{ stateLabel(selected.state) }}
           </span>
         </div>
-        <div v-if="selected.point" class="mt-2 grid grid-cols-3 gap-1 text-gray-300">
+        <div v-if="selected.point && selected.state !== 'no_eligible_samples'" class="mt-2 grid grid-cols-3 gap-1 text-gray-300">
           <span>{{ t('channelMonitorV2.cards.availability') }}<b>{{ cardPercent(selected.point.availability) }}</b></span>
           <span>{{ t('channelMonitorV2.metrics.ttft') }}<b>{{ cardLatency(selected.point.ttft_p50_ms) }}</b></span>
           <span>{{ t('channelMonitorV2.metrics.cacheRate') }}<b>{{ cardPercent(selected.point.cache_rate) }}</b></span>
@@ -130,7 +130,7 @@ function intervalLabel(slot: Slot) {
 }
 function slotLabel(slot: Slot) {
   const text = [intervalLabel(slot), stateLabel(slot.state)]
-  if (slot.point) {
+  if (slot.point && slot.state !== 'no_eligible_samples') {
     const metrics = displayMetrics(slot.point)
     text.push(t('channelMonitorV2.cards.availability') + ' ' + metrics.availability,
       t('channelMonitorV2.metrics.ttftValue', { value: metrics.latency }),
@@ -178,6 +178,7 @@ dd.bad { @apply text-red-600 dark:text-red-400; }
 .segment { @apply flex min-w-0 flex-1 items-center justify-center rounded-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary-500; touch-action: manipulation; }
 .segment::after { content: ''; width: calc(100% - 3px); height: 21px; border-radius: 3px; background: var(--status-color); }
 .segment[data-state="empty"]::after { height: 4px; }
+.segment[data-state="no_eligible_samples"]::after { height: 7px; }
 .segment[data-state="unknown"]::after { height: 10px; }
 .segment.active::after { transform: scaleY(1.3); }
 .timeline:has(.active) .segment:not(.active)::after { opacity: .6; }

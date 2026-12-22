@@ -27,6 +27,7 @@ import (
 var (
 	ErrNoUpdateAvailable         = infraerrors.Conflict("ALREADY_UP_TO_DATE", "no update available; current version is latest")
 	ErrRollbackVersionNotAllowed = infraerrors.BadRequest("ROLLBACK_VERSION_NOT_ALLOWED", "version is not in the allowed rollback list")
+	ErrMeteorImageManaged        = infraerrors.Forbidden("METEOR_IMAGE_MANAGED", "Meteor API updates and rollbacks use the deployment image")
 )
 
 const (
@@ -67,6 +68,7 @@ type UpdateService struct {
 	githubClient   GitHubReleaseClient
 	currentVersion string
 	buildType      string // "source" for manual builds, "release" for CI builds
+	distribution   string
 
 	// Optional test seams; nil uses production sysutil implementations.
 	executablePathFn func() (string, error)
@@ -80,18 +82,22 @@ func NewUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, versi
 		githubClient:   githubClient,
 		currentVersion: version,
 		buildType:      buildType,
+		distribution:   updateDistribution,
 	}
 }
 
 // UpdateInfo contains update information
 type UpdateInfo struct {
-	CurrentVersion string       `json:"current_version"`
-	LatestVersion  string       `json:"latest_version"`
-	HasUpdate      bool         `json:"has_update"`
-	ReleaseInfo    *ReleaseInfo `json:"release_info,omitempty"`
-	Cached         bool         `json:"cached"`
-	Warning        string       `json:"warning,omitempty"`
-	BuildType      string       `json:"build_type"` // "source" or "release"
+	CurrentVersion        string       `json:"current_version"`
+	LatestVersion         string       `json:"latest_version"`
+	HasUpdate             bool         `json:"has_update"`
+	ReleaseInfo           *ReleaseInfo `json:"release_info,omitempty"`
+	Cached                bool         `json:"cached"`
+	Warning               string       `json:"warning,omitempty"`
+	BuildType             string       `json:"build_type"` // "source" or "release"
+	Distribution          string       `json:"distribution,omitempty"`
+	MeteorReleaseStatus   string       `json:"meteor_release_status,omitempty"`
+	UpstreamLatestVersion string       `json:"upstream_latest_version,omitempty"`
 }
 
 // ReleaseInfo contains GitHub release details
@@ -137,6 +143,9 @@ type GitHubAsset struct {
 
 // CheckUpdate checks for available updates
 func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInfo, error) {
+	if s.distribution == meteorDistribution {
+		return s.checkMeteorUpdate(ctx, force), nil
+	}
 	// Try cache first
 	if !force {
 		if cached, err := s.getFromCache(ctx); err == nil && cached != nil {
@@ -169,6 +178,9 @@ func (s *UpdateService) CheckUpdate(ctx context.Context, force bool) (*UpdateInf
 // PerformUpdate downloads and applies the update
 // Uses atomic file replacement pattern for safe in-place updates
 func (s *UpdateService) PerformUpdate(ctx context.Context) error {
+	if s.distribution == meteorDistribution {
+		return ErrMeteorImageManaged
+	}
 	info, err := s.CheckUpdate(ctx, true)
 	if err != nil {
 		return err
@@ -296,6 +308,9 @@ func (s *UpdateService) applyReleaseAssets(ctx context.Context, releaseAssets []
 
 // Rollback restores the previous version
 func (s *UpdateService) Rollback() error {
+	if s.distribution == meteorDistribution {
+		return ErrMeteorImageManaged
+	}
 	exePath, err := s.resolveExecutablePath()
 	if err != nil {
 		return fmt.Errorf("failed to get executable path: %w", err)
@@ -352,6 +367,9 @@ func (s *UpdateService) verifyBinary(ctx context.Context, path string) error {
 // strictly older than the current version (the current version itself is excluded),
 // newest first. Draft and prerelease entries are skipped.
 func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVersion, error) {
+	if s.distribution == meteorDistribution {
+		return nil, ErrMeteorImageManaged
+	}
 	releases, err := s.fetchRollbackCandidates(ctx)
 	if err != nil {
 		return nil, err
@@ -372,6 +390,9 @@ func (s *UpdateService) ListRollbackVersions(ctx context.Context) ([]RollbackVer
 // The target must be one of the versions returned by ListRollbackVersions;
 // anything else (including the current version) is rejected.
 func (s *UpdateService) RollbackToVersion(ctx context.Context, version string) error {
+	if s.distribution == meteorDistribution {
+		return ErrMeteorImageManaged
+	}
 	target := strings.TrimPrefix(strings.TrimSpace(version), "v")
 	if target == "" {
 		return ErrRollbackVersionNotAllowed
@@ -691,17 +712,25 @@ func extractBinaryFromZip(archivePath, destPath string) error {
 	return fmt.Errorf("binary not found in zip archive")
 }
 
+type updateCacheEntry struct {
+	Latest                string       `json:"latest"`
+	ReleaseInfo           *ReleaseInfo `json:"release_info"`
+	Timestamp             int64        `json:"timestamp"`
+	Distribution          string       `json:"distribution,omitempty"`
+	MeteorReleaseStatus   string       `json:"meteor_release_status,omitempty"`
+	UpstreamLatestVersion string       `json:"upstream_latest_version,omitempty"`
+}
+
 func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
+	if s.cache == nil {
+		return nil, fmt.Errorf("update cache unavailable")
+	}
 	data, err := s.cache.GetUpdateInfo(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var cached struct {
-		Latest      string       `json:"latest"`
-		ReleaseInfo *ReleaseInfo `json:"release_info"`
-		Timestamp   int64        `json:"timestamp"`
-	}
+	var cached updateCacheEntry
 	if err := json.Unmarshal([]byte(data), &cached); err != nil {
 		return nil, err
 	}
@@ -709,26 +738,34 @@ func (s *UpdateService) getFromCache(ctx context.Context) (*UpdateInfo, error) {
 	if time.Now().Unix()-cached.Timestamp > updateCacheTTL {
 		return nil, fmt.Errorf("cache expired")
 	}
+	if cached.Distribution != s.distribution {
+		return nil, fmt.Errorf("cached update information is from another distribution")
+	}
 
 	return &UpdateInfo{
-		CurrentVersion: s.currentVersion,
-		LatestVersion:  cached.Latest,
-		HasUpdate:      compareVersions(s.currentVersion, cached.Latest) < 0,
-		ReleaseInfo:    cached.ReleaseInfo,
-		Cached:         true,
-		BuildType:      s.buildType,
+		CurrentVersion:        s.currentVersion,
+		LatestVersion:         cached.Latest,
+		HasUpdate:             cached.Latest != "" && compareVersions(s.currentVersion, cached.Latest) < 0,
+		ReleaseInfo:           cached.ReleaseInfo,
+		Cached:                true,
+		BuildType:             s.buildType,
+		Distribution:          s.distribution,
+		MeteorReleaseStatus:   cached.MeteorReleaseStatus,
+		UpstreamLatestVersion: cached.UpstreamLatestVersion,
 	}, nil
 }
 
 func (s *UpdateService) saveToCache(ctx context.Context, info *UpdateInfo) {
-	cacheData := struct {
-		Latest      string       `json:"latest"`
-		ReleaseInfo *ReleaseInfo `json:"release_info"`
-		Timestamp   int64        `json:"timestamp"`
-	}{
-		Latest:      info.LatestVersion,
-		ReleaseInfo: info.ReleaseInfo,
-		Timestamp:   time.Now().Unix(),
+	if s.cache == nil {
+		return
+	}
+	cacheData := updateCacheEntry{
+		Latest:                info.LatestVersion,
+		ReleaseInfo:           info.ReleaseInfo,
+		Timestamp:             time.Now().Unix(),
+		Distribution:          s.distribution,
+		MeteorReleaseStatus:   info.MeteorReleaseStatus,
+		UpstreamLatestVersion: info.UpstreamLatestVersion,
 	}
 
 	data, _ := json.Marshal(cacheData)

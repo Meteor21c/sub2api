@@ -39,12 +39,13 @@ func (s *updateServiceCacheStub) SetUpdateInfo(_ context.Context, data string, _
 
 type updateServiceGitHubClientStub struct {
 	release        *GitHubRelease
+	latestErr      error
 	recentReleases []*GitHubRelease
 	recentErr      error
 }
 
 func (s *updateServiceGitHubClientStub) FetchLatestRelease(context.Context, string) (*GitHubRelease, error) {
-	return s.release, nil
+	return s.release, s.latestErr
 }
 
 func (s *updateServiceGitHubClientStub) FetchRecentReleases(context.Context, string, int) ([]*GitHubRelease, error) {
@@ -77,6 +78,91 @@ func TestUpdateServicePerformUpdateNoUpdateReturnsSentinel(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrNoUpdateAvailable))
 	require.ErrorIs(t, err, ErrNoUpdateAvailable)
+}
+
+type meteorUpdateClientStub struct {
+	updateServiceGitHubClientStub
+}
+
+func (s *meteorUpdateClientStub) FetchLatestRelease(ctx context.Context, repo string) (*GitHubRelease, error) {
+	if repo != githubRepo {
+		return nil, fmt.Errorf("latest requested for %s", repo)
+	}
+	return s.updateServiceGitHubClientStub.FetchLatestRelease(ctx, repo)
+}
+
+func (s *meteorUpdateClientStub) FetchRecentReleases(ctx context.Context, repo string, perPage int) ([]*GitHubRelease, error) {
+	if repo != meteorGitHubRepo {
+		return nil, fmt.Errorf("recent requested for %s", repo)
+	}
+	return s.updateServiceGitHubClientStub.FetchRecentReleases(ctx, repo, perPage)
+}
+
+func TestUpdateServiceMeteorSeparatesReleaseSources(t *testing.T) {
+	ctx := context.Background()
+	cache := &updateServiceCacheStub{data: fmt.Sprintf(`{"latest":"0.9.0","timestamp":%d}`, time.Now().Unix())}
+	client := &meteorUpdateClientStub{updateServiceGitHubClientStub{release: &GitHubRelease{TagName: "v0.2.33"}}}
+	svc := NewUpdateService(cache, client, "0.2.30", "release")
+	svc.distribution = meteorDistribution
+
+	info, err := svc.CheckUpdate(ctx, false)
+	require.NoError(t, err)
+	require.Equal(t, "0.2.30", info.CurrentVersion)
+	require.Equal(t, meteorDistribution, info.Distribution)
+	require.Equal(t, "unpublished", info.MeteorReleaseStatus)
+	require.Empty(t, info.LatestVersion)
+	require.Equal(t, "0.2.33", info.UpstreamLatestVersion)
+	require.False(t, info.HasUpdate)
+	require.False(t, info.Cached, "a previous upstream-only cache must not stand in for Meteor releases")
+
+	client.recentReleases = []*GitHubRelease{
+		{TagName: "meteor-v0.2.34", Prerelease: true},
+		{TagName: "v0.2.33", Draft: true},
+		{TagName: "meteor-latest"},
+		{TagName: "v0.2.28"},
+		{TagName: "meteor-v0.2.31"},
+	}
+	info, err = svc.CheckUpdate(ctx, true)
+	require.NoError(t, err)
+	require.Equal(t, "published", info.MeteorReleaseStatus)
+	require.Equal(t, "0.2.31", info.LatestVersion)
+	require.Equal(t, "0.2.33", info.UpstreamLatestVersion)
+	require.True(t, info.HasUpdate)
+	require.Equal(t, "https://github.com/Meteor21c/sub2api/releases/tag/meteor-v0.2.31", info.ReleaseInfo.HTMLURL)
+
+	client.recentErr = errors.New("fork API unavailable")
+	client.latestErr = errors.New("upstream API unavailable")
+	info, err = svc.CheckUpdate(ctx, true)
+	require.NoError(t, err)
+	require.True(t, info.Cached)
+	require.Equal(t, "0.2.31", info.LatestVersion)
+	require.Equal(t, "0.2.33", info.UpstreamLatestVersion)
+}
+
+func TestUpdateServiceMeteorSeparatesPartialFailure(t *testing.T) {
+	client := &meteorUpdateClientStub{updateServiceGitHubClientStub{
+		release:   &GitHubRelease{TagName: "v0.2.33"},
+		recentErr: errors.New("fork API unavailable"),
+	}}
+	svc := NewUpdateService(&updateServiceCacheStub{}, client, "0.2.30", "release")
+	svc.distribution = meteorDistribution
+	info, err := svc.CheckUpdate(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", info.MeteorReleaseStatus)
+	require.Empty(t, info.LatestVersion)
+	require.Equal(t, "0.2.33", info.UpstreamLatestVersion)
+	require.False(t, info.HasUpdate)
+}
+
+func TestUpdateServiceMeteorDisablesInPlaceBinaryChanges(t *testing.T) {
+	ctx := context.Background()
+	svc := NewUpdateService(nil, nil, "0.2.31", "release")
+	svc.distribution = meteorDistribution
+	require.ErrorIs(t, svc.PerformUpdate(ctx), ErrMeteorImageManaged)
+	require.ErrorIs(t, svc.Rollback(), ErrMeteorImageManaged)
+	require.ErrorIs(t, svc.RollbackToVersion(ctx, "v0.2.30"), ErrMeteorImageManaged)
+	_, err := svc.ListRollbackVersions(ctx)
+	require.ErrorIs(t, err, ErrMeteorImageManaged)
 }
 
 func newRollbackTestService(current string, releases []*GitHubRelease) *UpdateService {
