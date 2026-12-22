@@ -146,10 +146,10 @@ func TestP1_RemainingGatewaysFailClosedOnUnpricedModels(t *testing.T) {
 		svc := newPricingPreflightTestServiceForPlatform(upstream, 11, PlatformOpenAI, nil)
 		group := &Group{ID: 11, Name: "seedance", Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
 		account := &Account{
-			ID:          2,
-			Platform:    PlatformOpenAI,
-			Type:        AccountTypeAPIKey,
-			Status:      StatusActive,
+			ID:       2,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
 			Credentials: map[string]any{
 				"api_key":             "sk-test",
 				"base_url":            "https://ark.example.com/api/v3",
@@ -183,7 +183,7 @@ func TestP1_RemainingGatewaysFailClosedOnUnpricedModels(t *testing.T) {
 		body := []byte(`{"model":"jev-unpriced-99","messages":[{"role":"user","content":"hi"}]}`)
 		c, rec, ctx := pricingPreflightContext("/v1/messages", body, group)
 
-		_, err := gw.ForwardSystemOne(ctx, c, account, body)
+		_, err := gw.ForwardSystemOne(ctx, c, account, body, "jev-unpriced-99")
 		assertPricingPreflightRejected(t, c, upstream, rec, err, "jev-unpriced-99")
 	})
 }
