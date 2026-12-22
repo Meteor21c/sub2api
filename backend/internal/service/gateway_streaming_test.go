@@ -455,8 +455,10 @@ func TestAnthropicPassthrough_FirstErrorDoesNotCommitHeaders(t *testing.T) {
 		payload := prefix + `data: {"type":"error","error":{"type":"overloaded_error","message":"try again"}}` + "\n\n"
 		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(payload))}
 		result, err := newMinimalGatewayService().handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, &Account{ID: 1}, time.Now(), "model")
-		var streamErr *sseStreamErrorEventError
-		require.ErrorAs(t, err, &streamErr)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.Equal(t, 529, failoverErr.StatusCode)
+		require.Contains(t, string(failoverErr.ResponseBody), "overloaded_error")
 		require.Nil(t, result)
 		require.False(t, c.Writer.Written())
 	}

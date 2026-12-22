@@ -181,10 +181,15 @@ func TestP1_RemainingGatewaysFailClosedOnUnpricedModels(t *testing.T) {
 			Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://typesafe.example.com", "model_mapping": map[string]any{"systemone-unpriced-99": "systemone-unpriced-99"}},
 		}
 		body := []byte(`{"model":"systemone-unpriced-99","messages":[{"role":"user","content":"hi"}]}`)
-		c, rec, ctx := pricingPreflightContext("/v1/messages", body, group)
+		c, _, ctx := pricingPreflightContext("/v1/messages", body, group)
 
-		_, err := gw.ForwardSystemOne(ctx, c, account, body, "systemone-unpriced-99")
-		assertPricingPreflightRejected(t, c, upstream, rec, err, "systemone-unpriced-99")
+		result, err := gw.ForwardSystemOne(ctx, c, account, body, "systemone-unpriced-99")
+		var pricingErr *SystemOnePricingError
+		require.ErrorAs(t, err, &pricingErr)
+		require.Equal(t, "systemone-unpriced-99", pricingErr.Model)
+		require.Nil(t, result)
+		require.Nil(t, upstream.lastReq)
+		require.False(t, IsResponseCommitted(c), "the System One handler writes the 400")
 	})
 }
 

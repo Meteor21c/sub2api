@@ -128,6 +128,7 @@ func TestForwardSystemOneAppliesAccountModelMapping(t *testing.T) {
 		"model_mapping": map[string]any{"jev-latest": "decision-model-preview"},
 	}}
 	c := newSystemOneTestContext()
+	c.Set("ops_model", typesafe.JevLatestModel) // The HTTP handler keeps the original public model for pricing.
 	body := []byte(requestBody)
 	result, err := svc.ForwardSystemOne(context.Background(), c, account, body, typesafe.JevLatestModel)
 	require.NoError(t, err)
