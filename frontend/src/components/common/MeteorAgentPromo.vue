@@ -69,7 +69,7 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
-const meteorAgentUrl = 'https://dl.meteor21c.fun/'
+const meteorAgentUrl = 'https://meteor21c.fun/agent/'
 
 const labelText = computed(() =>
   props.variant === 'header' || props.compact || (props.variant === 'sidebar' && props.collapsed)
