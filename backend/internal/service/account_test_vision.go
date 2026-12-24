@@ -82,7 +82,7 @@ func accountTestVisionImageFrom(c *gin.Context) *accountTestVisionImage {
 	return img
 }
 
-const accountTestVisionUnsupported = "This test route does not accept image input. Select a chat model that supports images."
+const accountTestVisionUnsupported = "this test route does not accept image input; select a chat model that supports images"
 
 func (img *accountTestVisionImage) responsesPart() map[string]any {
 	return map[string]any{"type": "input_image", "image_url": img.dataURL}
