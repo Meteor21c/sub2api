@@ -408,7 +408,10 @@ func (s *AntigravityGatewayService) TestConnection(ctx context.Context, account 
 
 // TestConnectionWithPrompt 测试 Antigravity 账号连接，支持为图片生成模型指定测试提示词。
 func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context, account *Account, modelID string, prompt string) (*TestConnectionResult, error) {
+	return s.testConnectionWithVision(ctx, account, modelID, prompt, nil)
+}
 
+func (s *AntigravityGatewayService) testConnectionWithVision(ctx context.Context, account *Account, modelID, prompt string, img *accountTestVisionImage) (*TestConnectionResult, error) {
 	// 获取 token
 	if s.tokenProvider == nil {
 		return nil, errors.New("antigravity token provider not configured")
@@ -428,13 +431,16 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	if mappedModel == "" {
 		return nil, fmt.Errorf("model %s not in whitelist", modelID)
 	}
+	if img != nil && isImageGenerationModel(mappedModel) {
+		return nil, errors.New(accountTestVisionUnsupported)
+	}
 
 	// 构建请求体
 	var requestBody []byte
 	if shouldUseAntigravityGeminiTestRequest(modelID, mappedModel) {
-		requestBody, err = s.buildGeminiTestRequestWithPrompt(projectID, mappedModel, prompt)
+		requestBody, err = s.buildGeminiTestRequestWithPrompt(projectID, mappedModel, prompt, img)
 	} else {
-		requestBody, err = s.buildClaudeTestRequest(projectID, mappedModel, prompt)
+		requestBody, err = s.buildClaudeTestRequest(projectID, mappedModel, prompt, img)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("构建请求失败: %w", err)
@@ -462,6 +468,13 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 		accountRepo:    s.accountRepo,
 		requestedModel: modelID,
 		handleError:    testConnectionHandleError,
+	}
+	if img != nil {
+		// The ordinary test callback writes a prefix of the error body to logs.
+		// Keep status diagnostics but do not log an image-bearing request's body.
+		p.handleError = func(ctx context.Context, prefix string, account *Account, status int, headers http.Header, _ []byte, model string, id int64, sessionHash string, sticky bool) *handleModelRateLimitResult {
+			return testConnectionHandleError(ctx, prefix, account, status, headers, nil, model, id, sessionHash, sticky)
+		}
 	}
 
 	result, err := s.antigravityRetryLoop(p)
@@ -507,7 +520,7 @@ func testConnectionHandleError(
 
 // buildGeminiTestRequestWithPrompt 构建 Gemini 格式测试请求
 // 文本模型使用最小 token 消耗：输入 "." + maxOutputTokens: 1；图片模型使用图片生成配置
-func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, model, prompt string) ([]byte, error) {
+func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, model, prompt string, img *accountTestVisionImage) ([]byte, error) {
 	if isImageGenerationModel(model) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
@@ -538,13 +551,15 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 		return s.wrapV1InternalRequest(projectID, model, payloadBytes)
 	}
 
+	parts := []map[string]any{{"text": antigravityTestPrompt(prompt)}}
+	if img != nil {
+		parts = append(parts, img.geminiPart())
+	}
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
-				"role": "user",
-				"parts": []map[string]any{
-					{"text": antigravityTestPrompt(prompt)},
-				},
+				"role":  "user",
+				"parts": parts,
 			},
 		},
 		// Antigravity 上游要求必须包含身份提示词
@@ -568,8 +583,13 @@ func (s *AntigravityGatewayService) buildGeminiTestRequestWithPrompt(projectID, 
 
 // buildClaudeTestRequest 构建 Claude 格式测试请求并转换为 Gemini 格式
 // 与其他平台一致：发送管理员输入的提示词（默认 "hi"），留出足够的输出 token 以便模型回答。
-func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedModel, prompt string) ([]byte, error) {
-	content, err := json.Marshal(antigravityTestPrompt(prompt))
+func (s *AntigravityGatewayService) buildClaudeTestRequest(projectID, mappedModel, prompt string, img *accountTestVisionImage) ([]byte, error) {
+	text := antigravityTestPrompt(prompt)
+	var message any = text
+	if img != nil {
+		message = []map[string]any{{"type": "text", "text": text}, img.anthropicPart()}
+	}
+	content, err := json.Marshal(message)
 	if err != nil {
 		return nil, err
 	}

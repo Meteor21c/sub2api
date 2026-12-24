@@ -469,6 +469,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	// interactions, but intentionally do not send their placeholder credentials
 	// to an upstream provider.
 	if account.IsSyntheticUITest() {
+		if accountTestVisionImageFrom(c) != nil {
+			return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
+		}
 		testModelID := modelID
 		if testModelID == "" {
 			testModelID = claude.DefaultTestModel
@@ -522,6 +525,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 
 	if account.IsTypeSafe() {
+		if accountTestVisionImageFrom(c) != nil {
+			return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
+		}
 		return s.testTypeSafeAccountConnection(c, account, prompt)
 	}
 
@@ -706,6 +712,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
 	}
+	if err := applyAccountTestVisionToMessages(c, payload, APIProtocolAnthropic); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	applyAccountTestOutputBudget(c, payload)
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -735,7 +744,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
+		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, accountTestErrorBody(c, body))
 
 		// 403 表示账号被上游封禁，标记为 error 状态
 		if resp.StatusCode == http.StatusForbidden {
@@ -765,6 +774,9 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 	payload, err := createTestPayload(testModelID, prompt)
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
+	}
+	if err := applyAccountTestVisionToMessages(c, payload, APIProtocolAnthropic); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
 	}
 	applyAccountTestOutputBudget(c, payload)
 	payloadBytes, _ := json.Marshal(payload)
@@ -808,7 +820,7 @@ func (s *AccountTestService) testClaudeVertexServiceAccountConnection(c *gin.Con
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
+		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, accountTestErrorBody(c, body))
 		if resp.StatusCode == http.StatusForbidden {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -862,6 +874,9 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 
 	// Create a minimal Bedrock-compatible payload (no stream, no cache_control)
 	bedrockPayload := buildBedrockTestPayload(testModelID, prompt)
+	if err := applyAccountTestVisionToMessages(c, bedrockPayload, APIProtocolAnthropic); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	applyAccountTestOutputBudget(c, bedrockPayload)
 	bedrockBody, _ := json.Marshal(bedrockPayload)
 
@@ -953,6 +968,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
 	testModelID = account.GetMappedModel(testModelID)
+	if accountTestVisionImageFrom(c) != nil && (mode == AccountTestModeCompact || isOpenAIImageModel(testModelID)) {
+		return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
+	}
 	if mode == AccountTestModeCompact {
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
@@ -1035,8 +1053,14 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// an organization can have Responses access without Codex API-key access.
 	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth, prompt)
+	if err := applyAccountTestVisionToMessages(c, payload, APIProtocolResponses); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	if officialAPIKey {
 		delete(payload, "instructions")
+		if accountTestVisionImageFrom(c) != nil {
+			payload["store"] = false
+		}
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -1131,7 +1155,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		}
 		// 401 Unauthorized: 标记账号为永久错误
 		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
-			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
+			errMsg := fmt.Sprintf("Authentication failed (401): %s", accountTestErrorBody(c, body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
@@ -1160,6 +1184,10 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 
 	// Realtime is WebSocket-only and does not need HTTP upstream.
 	mode = normalizeGrokAccountTestMode(mode)
+	vision := accountTestVisionImageFrom(c) != nil
+	if vision && mode != AccountTestModeDefault && mode != AccountTestModeGrokText {
+		return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
+	}
 	if mode != AccountTestModeGrokRealtime && s.httpUpstream == nil {
 		return s.sendErrorAndEnd(c, "HTTP upstream not configured")
 	}
@@ -1202,6 +1230,9 @@ func (s *AccountTestService) testGrokAccountConnection(c *gin.Context, account *
 	}
 	if mapped := strings.TrimSpace(account.GetMappedModel(testModelID)); mapped != "" {
 		testModelID = mapped
+	}
+	if vision && (isGrokImageGenerationModel(testModelID) || isGrokVideoGenerationModel(testModelID)) {
+		return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
 	}
 
 	switch {
@@ -1404,7 +1435,17 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 
 	s.prepareGrokTestSSE(c)
 
-	payloadBytes, err := buildGrokQuotaProbeBody(testModelID, prompt)
+	var payloadBytes []byte
+	if accountTestVisionImageFrom(c) == nil {
+		payloadBytes, err = buildGrokQuotaProbeBody(testModelID, prompt)
+	} else {
+		payload := createOpenAITestPayload(testModelID, false, prompt)
+		delete(payload, "instructions")
+		if attachErr := applyAccountTestVisionToMessages(c, payload, APIProtocolResponses); attachErr != nil {
+			return s.sendErrorAndEnd(c, attachErr.Error())
+		}
+		payloadBytes, err = json.Marshal(payload)
+	}
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Grok test payload")
 	}
@@ -2286,6 +2327,9 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	c.Writer.Flush()
 
 	payload := createOpenAIChatCompletionsTestPayload(testModelID, prompt)
+	if err := applyAccountTestVisionToMessages(c, payload, APIProtocolChatCompletions); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	payloadBytes, _ := json.Marshal(payload)
 
 	s.sendTestStart(c, testModelID, apiURL)
@@ -2324,7 +2368,7 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)
 		}
 		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
-			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", string(body))
+			errMsg := fmt.Sprintf("Chat Completions authentication failed (401): %s", accountTestErrorBody(c, body))
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Chat Completions API (/v1/chat/completions) returned %d: %s", resp.StatusCode, string(body)))
@@ -2571,7 +2615,11 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 	c.Writer.Flush()
 
 	// Create test payload (Gemini format)
-	payload := createGeminiTestPayload(testModelID, prompt)
+	img := accountTestVisionImageFrom(c)
+	if img != nil && isImageGenerationModel(testModelID) {
+		return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
+	}
+	payload := createGeminiTestPayload(testModelID, prompt, img)
 
 	// Build request based on account type
 	var req *http.Request
@@ -2650,7 +2698,7 @@ func (s *AccountTestService) testAntigravityAccountConnection(c *gin.Context, ac
 	s.sendTestStart(c, testModelID, "Antigravity gateway test endpoint")
 
 	// 调用 AntigravityGatewayService.TestConnectionWithPrompt（复用协议转换逻辑）
-	result, err := s.antigravityGatewayService.TestConnectionWithPrompt(ctx, account, testModelID, prompt)
+	result, err := s.antigravityGatewayService.testConnectionWithVision(ctx, account, testModelID, prompt, accountTestVisionImageFrom(c))
 	if err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	}
@@ -2802,7 +2850,7 @@ func (s *AccountTestService) buildCodeAssistRequest(ctx context.Context, accessT
 
 // createGeminiTestPayload creates a minimal test payload for Gemini API.
 // Image models use the image-generation path so the frontend can preview the returned image.
-func createGeminiTestPayload(modelID string, prompt string) []byte {
+func createGeminiTestPayload(modelID string, prompt string, img *accountTestVisionImage) []byte {
 	if isImageGenerationModel(modelID) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
@@ -2833,14 +2881,16 @@ func createGeminiTestPayload(modelID string, prompt string) []byte {
 	if textPrompt == "" {
 		textPrompt = defaultGeminiTextTestPrompt
 	}
+	parts := []map[string]any{{"text": textPrompt}}
+	if img != nil {
+		parts = append(parts, img.geminiPart())
+	}
 
 	payload := map[string]any{
 		"contents": []map[string]any{
 			{
-				"role": "user",
-				"parts": []map[string]any{
-					{"text": textPrompt},
-				},
+				"role":  "user",
+				"parts": parts,
 			},
 		},
 		"systemInstruction": map[string]any{
@@ -3481,6 +3531,7 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 
 // sendErrorAndEnd sends an error event and ends the stream
 func (s *AccountTestService) sendErrorAndEnd(c *gin.Context, errorMsg string) error {
+	errorMsg = accountTestVisionImageFrom(c).redactEcho(errorMsg)
 	logAccountTestError(c, errorMsg)
 	s.sendEvent(c, TestEvent{
 		Type:       "error",

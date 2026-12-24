@@ -104,6 +104,7 @@ export interface AvailabilityTurn {
   id: number | string
   conversation_id: number
   prompt: string
+  has_image?: boolean
   content: string
   status: TurnStatus
   created_at: string
@@ -149,6 +150,7 @@ export interface ListConversationsParams {
 export interface StreamTurnPayload {
   prompt: string
   client_request_id: string
+  image_data_url?: string
 }
 
 export interface StreamTurnOptions {

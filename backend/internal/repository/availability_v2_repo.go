@@ -139,51 +139,25 @@ func (r *availabilityV2Repository) ListConversations(ctx context.Context, ownerU
 	return items, total, nil
 }
 
-func (r *availabilityV2Repository) CreateTurn(ctx context.Context, ownerUserID, conversationID int64, prompt, clientRequestID string) (*service.AvailabilityTurn, bool, error) {
+func (r *availabilityV2Repository) CreateTurn(ctx context.Context, ownerUserID, conversationID int64, prompt, clientRequestID, imageDigest string) (*service.AvailabilityTurn, bool, error) {
 	if err := r.ensureDB(); err != nil {
 		return nil, false, err
 	}
-	var turn service.AvailabilityTurn
-	var completedAt sql.NullTime
-	var firstMs, total sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `
+	row := r.db.QueryRowContext(ctx, `
 		INSERT INTO availability_turns
-			(owner_user_id, conversation_id, prompt, client_request_id)
-		SELECT $1, $2, $3, $4
+			(owner_user_id, conversation_id, prompt, client_request_id, input_image_digest)
+		SELECT $1, $2, $3, $4, $5
 		WHERE EXISTS (
 			SELECT 1 FROM availability_conversations
 			WHERE id = $2 AND owner_user_id = $1
 		)
 		ON CONFLICT (conversation_id, client_request_id) DO NOTHING
 		RETURNING id, conversation_id, prompt, content, status, created_at,
-		          completed_at, first_response_ms, total_ms, error_message
-	`, ownerUserID, conversationID, prompt, clientRequestID).Scan(
-		&turn.ID,
-		&turn.ConversationID,
-		&turn.Prompt,
-		&turn.Content,
-		&turn.Status,
-		&turn.CreatedAt,
-		&completedAt,
-		&firstMs,
-		&total,
-		&turn.Error,
-	)
+		          completed_at, first_response_ms, total_ms, error_message, input_image_digest
+	`, ownerUserID, conversationID, prompt, clientRequestID, imageDigest)
+	turn, err := scanAvailabilityTurn(row)
 	if err == nil {
-		if completedAt.Valid {
-			value := completedAt.Time
-			turn.CompletedAt = &value
-		}
-		if firstMs.Valid {
-			value := firstMs.Int64
-			turn.FirstResponseMs = &value
-		}
-		if total.Valid {
-			value := total.Int64
-			turn.TotalMs = &value
-		}
-		turn.Attempts = []service.AvailabilityAttempt{}
-		return &turn, true, nil
+		return turn, true, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
@@ -239,7 +213,7 @@ func (r *availabilityV2Repository) GetTurnByClientRequestID(ctx context.Context,
 const availabilityTurnQuery = `
 	SELECT t.id, t.conversation_id, t.prompt, t.content, t.status,
 	       t.created_at, t.completed_at, t.first_response_ms, t.total_ms,
-	       t.error_message
+	       t.error_message, t.input_image_digest
 	FROM availability_turns t
 	JOIN availability_conversations c
 	  ON c.id = t.conversation_id AND c.owner_user_id = t.owner_user_id
@@ -708,9 +682,10 @@ func scanAvailabilityTurn(scanner availabilityScanner) (*service.AvailabilityTur
 	var turn service.AvailabilityTurn
 	var completedAt sql.NullTime
 	var firstResponseMs, totalMs sql.NullInt64
-	if err := scanner.Scan(&turn.ID, &turn.ConversationID, &turn.Prompt, &turn.Content, &turn.Status, &turn.CreatedAt, &completedAt, &firstResponseMs, &totalMs, &turn.Error); err != nil {
+	if err := scanner.Scan(&turn.ID, &turn.ConversationID, &turn.Prompt, &turn.Content, &turn.Status, &turn.CreatedAt, &completedAt, &firstResponseMs, &totalMs, &turn.Error, &turn.ImageDigest); err != nil {
 		return nil, err
 	}
+	turn.HasImage = turn.ImageDigest != ""
 	if completedAt.Valid {
 		value := completedAt.Time
 		turn.CompletedAt = &value

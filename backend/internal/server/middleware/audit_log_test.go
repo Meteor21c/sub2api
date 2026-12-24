@@ -152,6 +152,31 @@ func TestPasskeyLoginAuditUsesCanonicalLoginActionAndOmitsCredentialBody(t *test
 	require.Contains(t, auditBodyOmittedRoutes, route)
 }
 
+func TestAvailabilityVisionStreamIsAuditedWithoutRecordingTheAttachment(t *testing.T) {
+	repository := &auditCaptureRepository{}
+	auditService := service.NewAuditLogService(repository, nil)
+	auditService.Start()
+	t.Cleanup(auditService.Stop)
+	router := gin.New()
+	router.Use(gin.HandlerFunc(NewAuditLogMiddleware(auditService)))
+	const payload = `{"prompt":"describe this","image_data_url":"data:image/png;base64,audit-canary"}`
+	router.POST("/api/v1/admin/channel-test/conversations/:id/turns/stream", func(c *gin.Context) {
+		body, err := c.GetRawData()
+		require.NoError(t, err)
+		require.Equal(t, payload, string(body), "the handler still receives the full attachment")
+		c.Status(http.StatusOK)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/channel-test/conversations/7/turns/stream", bytes.NewBufferString(payload))
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	auditService.Stop()
+
+	require.Len(t, repository.logs, 1)
+	require.Equal(t, "<test payload omitted>", repository.logs[0].RequestBody)
+}
+
 // Ollama 会话保存的请求体整体就是浏览器 Cookie 明文，键级脱敏清单曾漏掉裸键
 // "session"，必须走整体不入库路径，防止会话凭证长期留存在 audit_logs。
 func TestOllamaCloudUsageSessionRouteOmitsAuditBody(t *testing.T) {

@@ -146,8 +146,7 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/prompt-audit/events/delete-by-filter": "admin.prompt_audit.events.filter_delete",
 }
 
-// auditBodyOmittedRoutes 请求体几乎整体由凭证构成的路由（如整块粘贴 auth JSON 的导入接口）。
-// 这类 body 的凭证内嵌在普通字符串值里，键级脱敏无法覆盖，整体不入库。
+// auditBodyOmittedRoutes 请求体含内嵌凭证，内容不入库。
 var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/user/todo/decision":                           {},
 	"POST /api/v1/auth/magent/token":                            {},
@@ -198,7 +197,10 @@ func NewAuditLogMiddleware(auditService *service.AuditLogService) AuditLogMiddle
 		// 只读取脱敏解析上限内的字节，超出部分与已读部分拼接回填，
 		// 避免大体积导入请求被完整复制进内存两次。
 		var bodyRedacted string
-		if _, omit := auditBodyOmittedRoutes[routeKey]; omit {
+		if routeKey == "POST /api/v1/admin/channel-test/conversations/:id/turns/stream" {
+			// Keep the audit action but never capture the image or a prefix of it.
+			bodyRedacted = "<test payload omitted>"
+		} else if _, omit := auditBodyOmittedRoutes[routeKey]; omit {
 			bodyRedacted = "<credential-bearing body omitted>"
 		} else if c.Request.Body != nil && c.Request.Method != "GET" {
 			orig := c.Request.Body

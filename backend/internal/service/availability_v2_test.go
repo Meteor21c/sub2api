@@ -76,12 +76,12 @@ func (r *availabilityV2TestRepo) ListConversations(context.Context, int64, int, 
 	return []AvailabilityConversation{*r.conversation}, 1, nil
 }
 
-func (r *availabilityV2TestRepo) CreateTurn(_ context.Context, ownerUserID, conversationID int64, prompt, _ string) (*AvailabilityTurn, bool, error) {
+func (r *availabilityV2TestRepo) CreateTurn(_ context.Context, ownerUserID, conversationID int64, prompt, _ string, imageDigest string) (*AvailabilityTurn, bool, error) {
 	if r.turn != nil {
 		copy := cloneAvailabilityTurn(r.turn)
 		return copy, false, nil
 	}
-	r.turn = &AvailabilityTurn{ID: 9, ConversationID: conversationID, Prompt: prompt, Status: AvailabilityTurnRunning, CreatedAt: time.Now().UTC(), Attempts: []AvailabilityAttempt{}}
+	r.turn = &AvailabilityTurn{ID: 9, ConversationID: conversationID, Prompt: prompt, HasImage: imageDigest != "", ImageDigest: imageDigest, Status: AvailabilityTurnRunning, CreatedAt: time.Now().UTC(), Attempts: []AvailabilityAttempt{}}
 	if r.conversationOwner == 0 {
 		r.conversationOwner = ownerUserID
 	}

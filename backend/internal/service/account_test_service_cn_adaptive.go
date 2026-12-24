@@ -31,6 +31,11 @@ func (s *AccountTestService) testCNProviderAdaptiveConnection(c *gin.Context, ac
 		requestedModelID = openai.DefaultTestModel
 	}
 	testModelID := account.GetMappedModel(requestedModelID)
+	if accountTestVisionImageFrom(c) != nil {
+		// An image turn is one chat on the adaptive account's primary test
+		// endpoint; do not turn one attachment into multiple paid probes.
+		return s.testCNProviderChatCompletionsConnection(c, account, requestedModelID, prompt)
+	}
 
 	authToken := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if authToken == "" {
@@ -185,6 +190,9 @@ func (s *AccountTestService) testCNProviderAdaptiveResponsesConnection(c *gin.Co
 	// DeepSeek / Kimi / Ollama Cloud native Responses endpoints are stateless and
 	// do not need the OpenAI probe's synthetic instructions.
 	delete(payload, "instructions")
+	if err := applyAccountTestVisionToMessages(c, payload, APIProtocolResponses); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	payloadBytes, _ := json.Marshal(payload)
 	payloadBytes, payloadErr := normalizeDeepSeekResponsesRequestBody(account, payloadBytes)
 	if payloadErr != nil {
@@ -212,7 +220,7 @@ func (s *AccountTestService) testCNProviderAdaptiveResponsesConnection(c *gin.Co
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		errMsg := fmt.Sprintf("Adaptive Responses endpoint returned %d: %s", resp.StatusCode, string(body))
+		errMsg := fmt.Sprintf("Adaptive Responses endpoint returned %d: %s", resp.StatusCode, accountTestErrorBody(c, body))
 		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -274,6 +282,9 @@ func (s *AccountTestService) testCNProviderAnthropicConnection(c *gin.Context, a
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Anthropic test payload")
 	}
+	if err := applyAccountTestVisionToMessages(c, payload, APIProtocolAnthropic); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 	applyAccountTestOutputBudget(c, payload)
 	payloadBytes, _ := json.Marshal(payload)
 
@@ -303,7 +314,7 @@ func (s *AccountTestService) testCNProviderAnthropicConnection(c *gin.Context, a
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		errMsg := fmt.Sprintf("Anthropic endpoint returned %d: %s", resp.StatusCode, string(body))
+		errMsg := fmt.Sprintf("Anthropic endpoint returned %d: %s", resp.StatusCode, accountTestErrorBody(c, body))
 		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}

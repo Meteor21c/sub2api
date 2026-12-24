@@ -117,6 +117,10 @@ const conversation = {
   updated_at: '2026-09-11T02:00:00Z'
 }
 
+const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKM8AAAAASUVORK5CYII='
+const pngDataURL = `data:image/png;base64,${tinyPng}`
+const screenshot = () => new File([Uint8Array.from(atob(tinyPng), character => character.charCodeAt(0))], 'screenshot.png', { type: 'image/png' })
+
 function makeTurn(status: 'running' | 'succeeded' | 'failed' | 'cancelled' = 'succeeded') {
   return {
     id: 101,
@@ -196,6 +200,12 @@ describe('Availability V2 administrator page', () => {
         }
       }
     })
+  }
+
+  async function selectImage(wrapper: ReturnType<typeof mountPage>, file: File) {
+    const input = wrapper.get('[data-testid="availability-image-input"]')
+    Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+    await input.trigger('change')
   }
 
   it('loads only the selected group catalog and shows server scheduler fields', async () => {
@@ -291,6 +301,71 @@ describe('Availability V2 administrator page', () => {
     expect(wrapper.get('[data-testid="availability-preset-candy"]').attributes('aria-pressed')).toBe('false')
     await wrapper.get('[data-testid="availability-preset-hello"]').trigger('click')
     expect((textarea.element as HTMLTextAreaElement).value).toBe('Hello')
+    wrapper.unmount()
+  })
+
+  it('previews a selected picture and sends it with the selected account and prompt', async () => {
+    streamTurn.mockImplementationOnce(async (id, payload, options) => {
+      const turn = { ...makeTurn(), prompt: payload.prompt, has_image: true, content: 'The picture is white.' }
+      options.onEvent({ type: 'turn_completed', conversation_id: id, turn_id: turn.id, seq: 1, at: turn.completed_at, turn })
+      return { receivedTerminalEvent: true, lastSeq: 1 }
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-account-7"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-model-gpt-test"]').trigger('click')
+    await selectImage(wrapper, screenshot())
+    await vi.waitFor(() => {
+      expect(wrapper.get('[data-testid="availability-image-preview"]').attributes('src')).toBe(pngDataURL)
+    })
+    const textarea = wrapper.get('[data-testid="availability-prompt"]')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('admin.channelTest.imageDefaultPrompt')
+    await textarea.setValue('What color is in this picture?')
+    await wrapper.get('[data-testid="availability-send"]').trigger('submit')
+    await flushPromises()
+
+    expect(createConversation).toHaveBeenCalledWith({ group_id: 12, account_id: 7, model: 'gpt-test', title: 'What color is in this picture?' })
+    expect(streamTurn.mock.calls[0][1]).toEqual({ prompt: 'What color is in this picture?', client_request_id: expect.any(String), image_data_url: pngDataURL })
+    expect(wrapper.get('[data-testid="availability-turn-image"]').text()).toBe('admin.channelTest.imageAttached')
+    expect(wrapper.text()).toContain('The picture is white.')
+    expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(false)
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('Hello')
+    wrapper.unmount()
+  })
+
+  it('supports pasted screenshots and removing them before a normal text test', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-model-gpt-test"]').trigger('click')
+    const textarea = wrapper.get('[data-testid="availability-prompt"]')
+    await textarea.trigger('paste', { clipboardData: { files: [screenshot()] } })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="availability-image-remove"]').trigger('click')
+    expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="availability-send"]').trigger('submit')
+    await flushPromises()
+    expect(streamTurn.mock.calls[0][1]).toEqual({ prompt: 'Hello', client_request_id: expect.any(String) })
+    wrapper.unmount()
+  })
+
+  it('rejects unsupported and oversized files, and keeps presets text-only', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-model-gpt-test"]').trigger('click')
+    await selectImage(wrapper, new File(['<svg/>'], 'test.svg', { type: 'image/svg+xml' }))
+    expect(wrapper.get('[role="alert"]').text()).toBe('admin.channelTest.imageFormatError')
+    await selectImage(wrapper, new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.jpg', { type: 'image/jpeg' }))
+    expect(wrapper.get('[role="alert"]').text()).toBe('admin.channelTest.imageSizeError')
+    expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(false)
+    await selectImage(wrapper, screenshot())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="availability-preset-candy"]').trigger('click')
+    expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="availability-image-picker"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-testid="availability-send"]').trigger('submit')
+    await flushPromises()
+    expect(streamTurn.mock.calls[0][1]).toEqual({ prompt: QUICK_TEST_PROMPTS.candy, client_request_id: expect.any(String) })
     wrapper.unmount()
   })
 
@@ -393,6 +468,23 @@ describe('Availability V2 administrator page', () => {
     expect(streamTurn).toHaveBeenCalledTimes(2)
     expect(streamTurn.mock.calls[1][1]).toEqual({ prompt: 'hello', client_request_id: firstRequest.client_request_id })
     expect(showSuccess).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reconnects an image test with the same attachment and request id', async () => {
+    streamTurn.mockResolvedValueOnce({ receivedTerminalEvent: false, lastSeq: null })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-model-gpt-test"]').trigger('click')
+    await selectImage(wrapper, screenshot())
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="availability-image-preview"]').exists()).toBe(true))
+    await wrapper.get('[data-testid="availability-send"]').trigger('submit')
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-reconnect"]').trigger('click')
+    await flushPromises()
+    expect(streamTurn).toHaveBeenCalledTimes(2)
+    expect(streamTurn.mock.calls[0][1].image_data_url).toBe(pngDataURL)
+    expect(streamTurn.mock.calls[1][1]).toEqual(streamTurn.mock.calls[0][1])
     wrapper.unmount()
   })
 })

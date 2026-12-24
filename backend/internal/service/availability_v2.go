@@ -65,7 +65,7 @@ var (
 	ErrAvailabilityAccountNotInGroup     = infraerrors.BadRequest("AVAILABILITY_ACCOUNT_NOT_IN_GROUP", "account does not belong to the selected group")
 	ErrAvailabilityAccountModelMismatch  = infraerrors.BadRequest("AVAILABILITY_ACCOUNT_MODEL_MISMATCH", "selected account cannot serve the selected composite model route")
 	ErrAvailabilityModelNotAllowed       = infraerrors.BadRequest("AVAILABILITY_MODEL_NOT_ALLOWED", "model is not allowed for the selected group")
-	ErrAvailabilityTurnConflict          = infraerrors.Conflict("AVAILABILITY_TURN_CONFLICT", "client_request_id is already used with different prompt")
+	ErrAvailabilityTurnConflict          = infraerrors.Conflict("AVAILABILITY_TURN_CONFLICT", "client_request_id is already used with a different prompt or image")
 	ErrAvailabilityTurnRunning           = infraerrors.Conflict("AVAILABILITY_TURN_RUNNING", "turn is already running")
 )
 
@@ -104,6 +104,8 @@ type AvailabilityTurn struct {
 	ID              int64                 `json:"id"`
 	ConversationID  int64                 `json:"conversation_id"`
 	Prompt          string                `json:"prompt"`
+	HasImage        bool                  `json:"has_image,omitempty"`
+	ImageDigest     string                `json:"-"`
 	Content         string                `json:"content"`
 	Status          string                `json:"status"`
 	CreatedAt       time.Time             `json:"created_at"`
@@ -196,6 +198,7 @@ type AvailabilityCreateConversationInput struct {
 type AvailabilityStreamTurnInput struct {
 	Prompt          string
 	ClientRequestID string
+	ImageDataURL    string
 }
 
 type AvailabilityV2TurnUpdate struct {
@@ -215,7 +218,7 @@ type AvailabilityV2Repository interface {
 	GetConversation(ctx context.Context, ownerUserID, id int64) (*AvailabilityConversation, error)
 	ListConversations(ctx context.Context, ownerUserID int64, page, pageSize int, search string) ([]AvailabilityConversation, int64, error)
 
-	CreateTurn(ctx context.Context, ownerUserID, conversationID int64, prompt, clientRequestID string) (*AvailabilityTurn, bool, error)
+	CreateTurn(ctx context.Context, ownerUserID, conversationID int64, prompt, clientRequestID, imageDigest string) (*AvailabilityTurn, bool, error)
 	GetTurn(ctx context.Context, ownerUserID, conversationID, turnID int64) (*AvailabilityTurn, error)
 	GetTurnByClientRequestID(ctx context.Context, ownerUserID, conversationID int64, clientRequestID string) (*AvailabilityTurn, error)
 	ListTurns(ctx context.Context, ownerUserID, conversationID int64, page, pageSize int) ([]AvailabilityTurn, int64, error)
@@ -944,14 +947,22 @@ func (s *AvailabilityV2Service) StreamTurn(ctx context.Context, ownerUserID, con
 	if err != nil {
 		return err
 	}
-	turn, created, err := s.repo.CreateTurn(ctx, ownerUserID, conversationID, input.Prompt, input.ClientRequestID)
+	img, err := parseAvailabilityImage(input.ImageDataURL)
+	if err != nil {
+		return err
+	}
+	imageDigest := ""
+	if img != nil {
+		imageDigest = img.digest
+	}
+	turn, created, err := s.repo.CreateTurn(ctx, ownerUserID, conversationID, input.Prompt, input.ClientRequestID, imageDigest)
 	if err != nil {
 		return err
 	}
 	if turn == nil {
 		return ErrAvailabilityTurnNotFound
 	}
-	if !created && turn.Prompt != input.Prompt {
+	if !created && (turn.Prompt != input.Prompt || turn.ImageDigest != imageDigest) {
 		return ErrAvailabilityTurnConflict
 	}
 
@@ -996,7 +1007,7 @@ func (s *AvailabilityV2Service) StreamTurn(ctx context.Context, ownerUserID, con
 
 	events, subID, eventCh := run.subscribe()
 	if start {
-		go s.runAvailabilityTurn(run, ownerUserID, conversation, turn)
+		go s.runAvailabilityTurn(run, ownerUserID, conversation, turn, img)
 	}
 	for _, event := range events {
 		if err := sink(event); err != nil {
@@ -1394,7 +1405,7 @@ func (t *availabilityAttemptTracker) applyResult(result *AccountTestDebugResult)
 // durable state machine explicit: every exit path attempts to leave a
 // terminal turn state, while all persistence operations use their own short
 // timeout and are not lost merely because the client disconnected.
-func (s *AvailabilityV2Service) runAvailabilityTurn(run *availabilityRun, ownerUserID int64, conversation *AvailabilityConversation, turn *AvailabilityTurn) {
+func (s *AvailabilityV2Service) runAvailabilityTurn(run *availabilityRun, ownerUserID int64, conversation *AvailabilityConversation, turn *AvailabilityTurn, img *accountTestVisionImage) {
 	if s == nil || run == nil || conversation == nil || turn == nil {
 		if run != nil {
 			run.finish()
@@ -1468,7 +1479,7 @@ func (s *AvailabilityV2Service) runAvailabilityTurn(run *availabilityRun, ownerU
 		return
 	}
 	prompt := buildAvailabilityPrompt(history, turn.Prompt)
-	result, probeErr := s.executeAvailabilityProbe(run, conversation, tracker, prompt)
+	result, probeErr := s.executeAvailabilityProbe(run, conversation, tracker, prompt, img)
 	tracker.applyResult(result)
 	if result != nil && result.Success && result.Content != "" && len(tracker.attempts) > 1 {
 		// Group failover can emit deltas from a failed first attempt before the
@@ -1506,7 +1517,7 @@ func (s *AvailabilityV2Service) runAvailabilityTurn(run *availabilityRun, ownerU
 	s.finalizeAvailabilityTurn(run, ownerUserID, conversation, turn, tracker, status, message)
 }
 
-func (s *AvailabilityV2Service) executeAvailabilityProbe(run *availabilityRun, conversation *AvailabilityConversation, tracker *availabilityAttemptTracker, prompt string) (*AccountTestDebugResult, error) {
+func (s *AvailabilityV2Service) executeAvailabilityProbe(run *availabilityRun, conversation *AvailabilityConversation, tracker *availabilityAttemptTracker, prompt string, img *accountTestVisionImage) (*AccountTestDebugResult, error) {
 	if s == nil || s.accountTest == nil {
 		return nil, errors.New("account test service is unavailable")
 	}
@@ -1532,6 +1543,9 @@ func (s *AvailabilityV2Service) executeAvailabilityProbe(run *availabilityRun, c
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/admin/channel-test", strings.NewReader("{}"))
 	request = request.WithContext(run.workCtx)
 	c.Request = request
+	if img != nil {
+		c.Set(accountTestVisionImageKey, img)
+	}
 	setAccountTestEventObserver(c, tracker.observe)
 	tracker.setGinContext(c)
 	defer func() {

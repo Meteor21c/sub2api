@@ -118,4 +118,16 @@ describe('availability V2 API', () => {
     })
     expect(localStorage.getItem('sub2api.admin.channel-test.history')).toBeNull()
   })
+
+  it('includes an attachment in the same admin SSE request, not in the URL', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: streamFrom() })
+    vi.stubGlobal('fetch', fetchMock)
+    const payload = { prompt: 'Describe this.', client_request_id: 'image-turn', image_data_url: 'data:image/png;base64,cGl4ZWxz' }
+
+    await streamTurn(4, payload)
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/admin/channel-test/conversations/4/turns/stream', expect.objectContaining({
+      body: JSON.stringify(payload)
+    }))
+  })
 })

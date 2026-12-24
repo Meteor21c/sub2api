@@ -408,6 +408,7 @@
 
                     <div class="rounded-2xl bg-indigo-50/70 px-4 py-3 text-sm leading-6 text-gray-800 dark:bg-indigo-900/20 dark:text-gray-100">
                       <div class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">{{ t('admin.channelTest.operator') }}</div>
+                      <span v-if="turn.has_image" class="badge badge-gray mb-1" data-testid="availability-turn-image">{{ t('admin.channelTest.imageAttached') }}</span>
                       <div class="whitespace-pre-wrap break-words">{{ turn.prompt }}</div>
                     </div>
                     <div class="rounded-2xl bg-gray-50 px-4 py-3 text-sm leading-6 text-gray-800 dark:bg-dark-800/80 dark:text-gray-100">
@@ -415,7 +416,7 @@
                         <span>{{ t('admin.channelTest.assistant') }}</span>
                         <span v-if="turn.status === 'running'">{{ t('admin.channelTest.output') }}</span>
                       </div>
-                      <QuickTestResult v-if="isBenchmarkPrompt(turn.prompt)" :turn="turn" />
+                      <QuickTestResult v-if="!turn.has_image && isBenchmarkPrompt(turn.prompt)" :turn="turn" />
                       <div v-else-if="turn.content" class="whitespace-pre-wrap break-words">{{ turn.content }}</div>
                       <div v-else-if="turn.status === 'running'" class="text-gray-500 dark:text-gray-400">{{ t('admin.channelTest.sending') }}</div>
                       <div v-else class="text-gray-500 dark:text-gray-400">{{ t('admin.channelTest.noResponse') }}</div>
@@ -453,7 +454,7 @@
                   :disabled="running || sendPending || conversationLoading"
                   @click="selectQuickTest(preset.id)"
                 >{{ t(preset.label) }}</button>
-                <span v-if="isBenchmarkPrompt(prompt)" class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('admin.channelTest.quickTestFreshContext') }}</span>
+                <span v-if="!imageAttachment && isBenchmarkPrompt(prompt)" class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('admin.channelTest.quickTestFreshContext') }}</span>
               </div>
               <label for="availability-prompt" class="input-label">{{ t('admin.channelTest.prompt') }}</label>
               <textarea
@@ -464,12 +465,51 @@
                 class="input mt-1.5 w-full resize-y leading-5"
                 :placeholder="t('admin.channelTest.promptPlaceholder')"
                 :disabled="running || sendPending"
+                @paste="handleImagePaste"
               ></textarea>
+              <input
+                ref="imageFileInput"
+                type="file"
+                class="hidden"
+                data-testid="availability-image-input"
+                :accept="availabilityImageTypes.join(',')"
+                :disabled="!canAttachImage"
+                @change="handleImageSelection"
+              />
+              <div v-if="imageAttachment" class="mt-2 flex min-w-0 items-center gap-2 rounded-xl border border-gray-200 px-2 py-1 dark:border-dark-700">
+                <img :src="imageAttachment.dataURL" :alt="t('admin.channelTest.imagePreview')" class="h-9 w-9 shrink-0 rounded-md object-cover" data-testid="availability-image-preview" />
+                <div class="min-w-0 flex-1">
+                  <div class="truncate text-xs font-medium text-gray-800 dark:text-gray-100" :title="imageAttachment.name">{{ imageAttachment.name }}</div>
+                  <div class="text-[11px] text-gray-500 dark:text-gray-400">{{ t('admin.channelTest.imageOnce') }}</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-sm shrink-0 px-2"
+                  data-testid="availability-image-remove"
+                  :aria-label="t('admin.channelTest.removeImage')"
+                  :title="t('admin.channelTest.removeImage')"
+                  :disabled="running || sendPending || conversationLoading"
+                  @click="removeImage"
+                >
+                  <Icon name="x" size="sm" />
+                </button>
+              </div>
+              <p v-if="imageError" class="mt-1 text-xs text-red-600 dark:text-red-300" role="alert">{{ imageError }}</p>
               <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
                 <span v-if="!selectedModelId" class="text-xs text-amber-700 dark:text-amber-300">{{ t('admin.channelTest.selectModelToChat') }}</span>
                 <span v-else-if="selectedModel?.downstream_allowed === false" class="text-xs text-red-600 dark:text-red-300">{{ t('admin.channelTest.downstreamClosed') }}</span>
                 <span v-else class="text-xs text-gray-500 dark:text-gray-400">{{ selectedAccount ? t('admin.channelTest.explicitAccountHint') : t('admin.channelTest.autoRouteHint') }}</span>
                 <div class="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    class="btn btn-secondary"
+                    data-testid="availability-image-picker"
+                    :title="t('admin.channelTest.imageUploadHint')"
+                    :disabled="!canAttachImage"
+                    @click="imageFileInput?.click()"
+                  >
+                    <Icon name="upload" size="sm" class="mr-1" />{{ imageReading ? t('admin.channelTest.imageReading') : t('admin.channelTest.uploadImage') }}
+                  </button>
                   <button v-if="running" type="button" data-testid="availability-cancel" class="btn btn-secondary" @click="cancelTurn">
                     <Icon name="x" size="sm" class="mr-1" />{{ t('admin.channelTest.stop') }}
                   </button>
@@ -743,6 +783,17 @@ const quickTestOptions: { id: QuickTestPresetId; label: string }[] = [
 const quickTestPreset = ref<QuickTestPresetId>('hello')
 const defaultPrompt = computed(() => QUICK_TEST_PROMPTS[quickTestPreset.value])
 const prompt = ref(defaultPrompt.value)
+const availabilityImageTypes = ['image/png', 'image/jpeg', 'image/webp']
+const availabilityMaxImageBytes = 5 * 1024 * 1024
+interface ImageAttachment {
+  name: string
+  dataURL: string
+}
+const imageFileInput = ref<HTMLInputElement | null>(null)
+const imageAttachment = ref<ImageAttachment | null>(null)
+const imageReading = ref(false)
+const imageError = ref('')
+let imageReadVersion = 0
 const liveEvents = ref<AvailabilityEvent[]>([])
 const streamError = ref('')
 const streamStatus = ref<StreamStatus>('idle')
@@ -754,6 +805,7 @@ interface PendingStreamRequest {
   conversationId: number
   prompt: string
   clientRequestId: string
+  image: ImageAttachment | null
 }
 
 const pendingStreamRequest = ref<PendingStreamRequest | null>(null)
@@ -814,11 +866,13 @@ const canSend = computed(() => (
   !running.value &&
   !sendPending.value &&
   !conversationLoading.value &&
+  !imageReading.value &&
   selectedGroupId.value != null &&
   selectedModelId.value.trim().length > 0 &&
   selectedModel.value != null &&
   selectedModel.value?.downstream_allowed !== false
 ))
+const canAttachImage = computed(() => canSend.value && !isBenchmarkPrompt(prompt.value))
 
 function errorText(error: unknown, fallback = t('admin.channelTest.requestFailed')): string {
   if (typeof error === 'string' && error.trim()) return error
@@ -933,13 +987,83 @@ function isBenchmarkPrompt(value: string): boolean {
 
 function selectQuickTest(preset: QuickTestPresetId): void {
   if (running.value || sendPending.value || conversationLoading.value) return
+  clearImageAttachment()
   quickTestPreset.value = preset
   prompt.value = defaultPrompt.value
+}
+
+function clearImageAttachment(): void {
+  imageReadVersion += 1
+  imageAttachment.value = null
+  imageReading.value = false
+  imageError.value = ''
+}
+
+function removeImage(): void {
+  clearImageAttachment()
+  if (prompt.value === t('admin.channelTest.imageDefaultPrompt')) prompt.value = defaultPrompt.value
+}
+
+async function attachImage(file: File): Promise<void> {
+  if (!canAttachImage.value) return
+  if (!availabilityImageTypes.includes(file.type) || file.size === 0) {
+    removeImage()
+    imageError.value = t('admin.channelTest.imageFormatError')
+    return
+  }
+  if (file.size > availabilityMaxImageBytes) {
+    removeImage()
+    imageError.value = t('admin.channelTest.imageSizeError')
+    return
+  }
+  clearImageAttachment()
+  const version = imageReadVersion
+  imageReading.value = true
+  try {
+    const dataURL = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => {
+        if (typeof reader.result === 'string') resolve(reader.result)
+        else reject(new Error('Invalid image data'))
+      }
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(file)
+    })
+    if (version !== imageReadVersion) return
+    if (isBenchmarkPrompt(prompt.value)) return
+    imageAttachment.value = { name: file.name, dataURL }
+    if (!prompt.value.trim() || /^(?:hi|hello)$/i.test(prompt.value.trim())) {
+      prompt.value = t('admin.channelTest.imageDefaultPrompt')
+    }
+  } catch {
+    if (version === imageReadVersion) {
+      removeImage()
+      imageError.value = t('admin.channelTest.imageReadError')
+    }
+  } finally {
+    if (version === imageReadVersion) imageReading.value = false
+  }
+}
+
+function handleImageSelection(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) void attachImage(file)
+}
+
+function handleImagePaste(event: ClipboardEvent): void {
+  if (!canAttachImage.value) return
+  const file = Array.from(event.clipboardData?.files ?? []).find(item => item.type.startsWith('image/'))
+  if (!file) return
+  event.preventDefault()
+  void attachImage(file)
 }
 
 function resetConversation(): void {
   if (running.value) return
   pendingStreamRequest.value = null
+  clearImageAttachment()
   conversation.value = null
   turns.value = []
   conversationTurnTotal.value = 0
@@ -1338,6 +1462,7 @@ function resolveEventTurn(event: AvailabilityEvent): AvailabilityTurn {
     id: event.turn_id,
     conversation_id: event.conversation_id,
     prompt: activeTurnPrompt.value,
+    has_image: Boolean(pendingStreamRequest.value?.image),
     content: '',
     status: 'running',
     created_at: event.at,
@@ -1424,11 +1549,12 @@ async function ensureConversation(firstPrompt: string): Promise<AvailabilityConv
   return created
 }
 
-function makeLocalTurn(conversationId: number, text: string): AvailabilityTurn {
+function makeLocalTurn(conversationId: number, text: string, hasImage: boolean): AvailabilityTurn {
   return {
     id: `local-${newClientRequestId()}`,
     conversation_id: conversationId,
     prompt: text,
+    has_image: hasImage,
     content: '',
     status: 'running',
     created_at: new Date().toISOString(),
@@ -1448,7 +1574,11 @@ async function runStreamRequest(request: PendingStreamRequest): Promise<void> {
   try {
     const result = await adminAPI.availability.streamTurn(
       request.conversationId,
-      { prompt: request.prompt, client_request_id: request.clientRequestId },
+      {
+        prompt: request.prompt,
+        client_request_id: request.clientRequestId,
+        ...(request.image ? { image_data_url: request.image.dataURL } : {})
+      },
       {
         signal: controller.signal,
         onEvent: event => {
@@ -1466,6 +1596,7 @@ async function runStreamRequest(request: PendingStreamRequest): Promise<void> {
       await refreshActiveConversation({ silent: true })
     } else if ((streamStatus.value as StreamStatus) === 'failed' || (streamStatus.value as StreamStatus) === 'cancelled') {
       prompt.value = request.prompt
+      imageAttachment.value = request.image
       pendingStreamRequest.value = null
     }
   } catch (error) {
@@ -1474,6 +1605,10 @@ async function runStreamRequest(request: PendingStreamRequest): Promise<void> {
       streamStatus.value = 'cancelled'
       patchActiveTurn({ status: 'cancelled', completed_at: new Date().toISOString() })
       pendingStreamRequest.value = null
+      if (request.image) {
+        prompt.value = request.prompt
+        imageAttachment.value = request.image
+      }
       await refreshActiveConversation({ silent: true })
       if (findActiveTurn()?.status === 'running') patchActiveTurn({ status: 'cancelled', completed_at: new Date().toISOString() })
     } else if (!terminalEventReceived) {
@@ -1486,6 +1621,7 @@ async function runStreamRequest(request: PendingStreamRequest): Promise<void> {
       patchActiveTurn({ status: disconnected ? 'running' : 'failed', error: disconnected ? undefined : streamError.value })
       if (!disconnected) {
         prompt.value = request.prompt
+        imageAttachment.value = request.image
         pendingStreamRequest.value = null
       }
       await refreshActiveConversation({ silent: true })
@@ -1505,7 +1641,7 @@ async function runStreamRequest(request: PendingStreamRequest): Promise<void> {
 }
 
 async function sendTurn(): Promise<void> {
-  if (running.value || sendPending.value || conversationLoading.value) return
+  if (running.value || sendPending.value || conversationLoading.value || imageReading.value) return
   if (!selectedModelId.value || selectedModel.value == null) {
     appStore.showError(t('admin.channelTest.selectModelToChat'))
     return
@@ -1514,13 +1650,14 @@ async function sendTurn(): Promise<void> {
     appStore.showError(t('admin.channelTest.downstreamClosed'))
     return
   }
-  const text = prompt.value.trim()
+  const image = imageAttachment.value
+  const text = prompt.value.trim() || (image ? t('admin.channelTest.imageDefaultPrompt') : '')
   if (!text) {
     appStore.showError(t('admin.channelTest.promptRequired'))
     return
   }
 
-  if (isBenchmarkPrompt(text)) startFreshConversation()
+  if (!image && isBenchmarkPrompt(text)) startFreshConversation()
   sendPending.value = true
   let activeConversation: AvailabilityConversation
   try {
@@ -1530,11 +1667,12 @@ async function sendTurn(): Promise<void> {
     streamStatus.value = 'failed'
     streamError.value = errorText(error, t('admin.channelTest.conversationFailed'))
     prompt.value = text
+    imageAttachment.value = image
     appStore.showError(streamError.value)
     return
   }
 
-  const localTurn = makeLocalTurn(activeConversation.id, text)
+  const localTurn = makeLocalTurn(activeConversation.id, text, Boolean(image))
   activeTurnPrompt.value = text
   activeTurnId.value = localTurn.id
   upsertTurn(localTurn)
@@ -1545,9 +1683,11 @@ async function sendTurn(): Promise<void> {
   const request: PendingStreamRequest = {
     conversationId: activeConversation.id,
     prompt: text,
-    clientRequestId: newClientRequestId()
+    clientRequestId: newClientRequestId(),
+    image
   }
   pendingStreamRequest.value = request
+  clearImageAttachment()
   prompt.value = defaultPrompt.value
   sendPending.value = false
   await runStreamRequest(request)
@@ -1711,9 +1851,10 @@ watch(selectedGroupId, (next, previous) => {
 }, { flush: 'sync' })
 
 watch(selectedModelId, (next, previous) => {
-  if (!isBootstrapping && !isApplyingRestoredScope && next !== previous && conversation.value && !running.value) {
+  if (!isBootstrapping && !isApplyingRestoredScope && next !== previous && !running.value) {
     restoreRequestVersion += 1
-    resetConversation()
+    if (conversation.value) resetConversation()
+    else if (imageAttachment.value || imageReading.value || imageError.value) removeImage()
   }
 }, { flush: 'sync' })
 
@@ -1732,6 +1873,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  clearImageAttachment()
   catalogController?.abort()
   historyController?.abort()
   streamController?.abort()

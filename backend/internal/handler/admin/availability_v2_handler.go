@@ -3,7 +3,9 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -34,6 +36,7 @@ type availabilityCreateConversationRequest struct {
 type availabilityStreamTurnRequest struct {
 	Prompt          string `json:"prompt"`
 	ClientRequestID string `json:"client_request_id"`
+	ImageDataURL    string `json:"image_data_url"`
 }
 
 func (h *AvailabilityV2Handler) Catalog(c *gin.Context) {
@@ -126,8 +129,14 @@ func (h *AvailabilityV2Handler) StreamTurn(c *gin.Context) {
 		return
 	}
 	var req availabilityStreamTurnRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.AvailabilityMaxTurnRequestBytes)
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, err.Error())
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response.Error(c, http.StatusRequestEntityTooLarge, "image or test request is too large")
+		} else {
+			response.BadRequest(c, "invalid test request")
+		}
 		return
 	}
 
@@ -135,6 +144,7 @@ func (h *AvailabilityV2Handler) StreamTurn(c *gin.Context) {
 	err := h.availabilityService.StreamTurn(c.Request.Context(), ownerUserID, conversationID, service.AvailabilityStreamTurnInput{
 		Prompt:          req.Prompt,
 		ClientRequestID: req.ClientRequestID,
+		ImageDataURL:    req.ImageDataURL,
 	}, func(event service.AvailabilityEvent) error {
 		payload, err := json.Marshal(event)
 		if err != nil {
