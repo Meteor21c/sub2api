@@ -191,7 +191,7 @@ func (s *OpenAIGatewayService) classifyResponsesCapabilityFailure(c *gin.Context
 	if status == 413 && limit == 0 && (!compact || !isOpenAIContextWindowError(message, payload)) {
 		return nil
 	}
-	if limit == 0 && !openAIQuotedUnsupported.MatchString(message) && !(compact && isOpenAICompactModelFailure(status, message, payload)) {
+	if limit == 0 && !openAIQuotedUnsupported.MatchString(message) && (!compact || !isOpenAICompactModelFailure(status, message, payload)) {
 		return nil
 	}
 	if hit, _, _ := detectOpenAICyberPolicy(payload); hit || isOpenAIUpstreamSafetyRefusal(status, payload) ||

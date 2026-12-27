@@ -20,8 +20,9 @@ func TestCodexPlaceholderFilterPreservesToolAndUsage(t *testing.T) {
 		rd := newOpenAIResponseLineScanner(c, a, bufio.NewScanner(strings.NewReader(raw)))
 		var out strings.Builder
 		for rd.Scan() {
-			out.WriteString(rd.Text())
-			out.WriteByte('\n')
+			_, err := out.WriteString(rd.Text())
+			require.NoError(t, err)
+			require.NoError(t, out.WriteByte('\n'))
 		}
 		require.NoError(t, rd.Err())
 		return out.String()

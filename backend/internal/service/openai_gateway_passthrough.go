@@ -2436,7 +2436,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	var compactGuard atomic.Bool
 	if isExplicitOpenAICompactContext(c) && account.IsOpenAI() {
 		compactStage = newOpenAIFirstOutputStage(openAICompactStageMaxBytes)
-		defer compactStage.Close()
+		defer func() {
+			if err := compactStage.Close(); err != nil {
+				logger.LegacyPrintf("service.openai_gateway", "OpenAI compact staging cleanup failed: account=%d error=%v", account.ID, err)
+			}
+		}()
 		compactGuard.Store(true)
 	}
 

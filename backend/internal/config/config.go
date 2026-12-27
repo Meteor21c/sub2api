@@ -1150,7 +1150,7 @@ type GatewayConfig struct {
 	// OpenAIPassthroughAllowTimeoutHeaders: OpenAI 透传模式是否放行客户端超时头
 	// 关闭（默认）可避免 x-stainless-timeout 等头导致上游提前断流。
 	OpenAIPassthroughAllowTimeoutHeaders bool `mapstructure:"openai_passthrough_allow_timeout_headers"`
-	// Deprecated: parsed for compatibility only. Compression no longer changes
+	// Legacy configuration parsed for compatibility only. Compression no longer changes
 	// the selected model using a process-wide default.
 	OpenAICompactModel string `mapstructure:"openai_compact_model"`
 	// AlphaSearch: 独立搜索端点的进程内用户并发限制。

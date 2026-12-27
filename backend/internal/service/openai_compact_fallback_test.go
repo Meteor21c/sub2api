@@ -42,10 +42,11 @@ func TestCompactRotationRetainsOriginalModelAndProxy(t *testing.T) {
 				}
 				payload := `{"error":{"code":"context_length_exceeded","message":"context window exceeded"}}`
 				contentType, code := "application/json", 400
-				if mode == "stream" || mode == "sse-json" {
+				switch mode {
+				case "stream", "sse-json":
 					payload = "event: response.failed\ndata: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"context window exceeded"}}}` + "\n\n"
 					contentType, code = "text/event-stream", 200
-				} else if mode == "failed-json" {
+				case "failed-json":
 					code, payload = 200, `{"status":"failed","error":{"code":"context_length_exceeded","message":"context window exceeded"}}`
 				}
 				upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(payload))}}
@@ -65,7 +66,8 @@ func TestCompactRotationRetainsOriginalModelAndProxy(t *testing.T) {
 				require.Len(t, upstream.bodies, 1)
 				require.Equal(t, "gpt-6.2-sol", gjson.GetBytes(upstream.bodies[0], "model").Str)
 				require.Equal(t, mode != "legacy", HasCompactionTriggerInInput(upstream.bodies[0]))
-				events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+				events, ok := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+				require.True(t, ok)
 				require.Len(t, events, 1)
 				require.Equal(t, "failover", events[0].Kind)
 				require.Equal(t, proxy.ID, *events[0].ProxyID)

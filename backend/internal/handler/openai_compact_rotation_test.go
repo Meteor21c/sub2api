@@ -160,7 +160,8 @@ func TestCompactWSWindowExhaustionIsNotAnOutage(t *testing.T) {
 	closeOpenAIWSFailoverExhausted(c, nil, &service.UpstreamFailoverError{
 		Reason: service.OpenAIContextLimitReason, ClientStatusCode: 400, ClientMessage: "Context window exceeded.",
 	})
-	event := c.MustGet(service.OpsStreamErrorKey).(service.OpsStreamError)
+	event, ok := service.GetOpsStreamError(c)
+	require.True(t, ok)
 	require.Equal(t, 400, event.IntendedStatus)
 	require.Equal(t, "invalid_request_error", event.ErrType)
 	require.False(t, event.CountTowardsSLA)
