@@ -505,8 +505,9 @@ func (s *OpenAIGatewayService) handleCCStreamFailure(
 }
 
 func ccStreamMayFailover(c *gin.Context, account *Account, result *OpenAIForwardResult) bool {
+	// An SSE queue heartbeat can commit the headers before the upstream attempt.
 	return account != nil && !result.ClientDisconnect && c.Request.Context().Err() == nil &&
-		!c.Writer.Written() && !IsResponseCommitted(c) && !openAIUsageHasTokens(&result.Usage)
+		!openAIStreamClientOutputStarted(c, false) && !IsResponseCommitted(c) && !openAIUsageHasTokens(&result.Usage)
 }
 
 func ccStreamReadFailure(c *gin.Context, account *Account, result *OpenAIForwardResult, scan ccStreamScanState) (*OpenAIForwardResult, error) {

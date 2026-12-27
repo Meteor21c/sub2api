@@ -5,6 +5,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,59 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestForwardResponses_ChatFallbackQueueHeartbeatPreservesFailover(t *testing.T) {
+	const heartbeat = ":\n\n"
+	const role = `data: {"id":"chatcmpl_1","choices":[{"index":0,"delta":{"role":"assistant"}}]}` + "\n\n"
+	call := func(t *testing.T, frames string) (*OpenAIForwardResult, error, string) {
+		t.Helper()
+		body := []byte(`{"model":"gpt-5.4","input":"hello","stream":true}`)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+		n, err := io.WriteString(c.Writer, heartbeat)
+		require.NoError(t, err)
+		RecordOpenAIStreamKeepaliveBytes(c, n)
+		c.Writer.Flush()
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(frames)),
+		}}
+		svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+		result, err := svc.Forward(c.Request.Context(), c, forceChatResponsesFallbackAccount(), body)
+		return result, err, rec.Body.String()
+	}
+
+	const upstreamError = `data: {"error":{"type":"server_error","message":"Upstream unavailable"}}` + "\n\n"
+	for _, tt := range []struct {
+		name   string
+		frames string
+	}{
+		{name: "transient error before output", frames: role + upstreamError},
+		{name: "truncated before output", frames: role},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err, body := call(t, tt.frames)
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.Nil(t, result)
+			require.Equal(t, heartbeat, body)
+		})
+	}
+
+	t.Run("partial output makes replay unsafe", func(t *testing.T) {
+		const output = `data: {"id":"chatcmpl_1","choices":[{"index":0,"delta":{"content":"partial answer"}}]}` + "\n\n"
+		result, err, body := call(t, role+output+upstreamError)
+		require.Error(t, err)
+		var failover *UpstreamFailoverError
+		require.False(t, errors.As(err, &failover))
+		require.NotNil(t, result)
+		require.Contains(t, body, "partial answer")
+		require.Contains(t, body, "event: response.failed")
+	})
+}
 
 func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	for _, stream := range []bool{false, true} {
