@@ -36,9 +36,11 @@ func ClassifyChannelMonitorV2Error(input ChannelMonitorV2ErrorInput) string {
 	if channelMonitorV2ContainsAny(text, "group not allowed", "group_not_allowed", "group access") {
 		return "group_access"
 	}
-	localBalanceRejected := owner == "client" && input.StatusCode == 403 && input.UpstreamStatusCode == 0 &&
-		channelMonitorV2ContainsAny(text, "insufficient_balance")
-	if localBalanceRejected || channelMonitorV2ContainsAny(text, "run out of credits", "insufficient balance", "insufficient account balance", "insufficient quota", "subscription", "quota exceeded", "billing hard limit") {
+	// A local balance rejection may lack an owner in older records.
+	localBalanceRejected := input.StatusCode == 403 && input.UpstreamStatusCode == 0 &&
+		((owner == "client" && channelMonitorV2ContainsAny(text, "insufficient_balance")) ||
+			((owner == "client" || owner == "") && channelMonitorV2ContainsAny(text, "insufficient account balance")))
+	if localBalanceRejected || channelMonitorV2ContainsAny(text, "run out of credits", "insufficient balance", "insufficient quota", "subscription", "quota exceeded", "billing hard limit") {
 		return "quota_or_balance"
 	}
 	if channelMonitorV2ContainsAny(text, "no available accounts", "no healthy account", "no healthy upstream account", "failover budget exhausted", "account pool") {
