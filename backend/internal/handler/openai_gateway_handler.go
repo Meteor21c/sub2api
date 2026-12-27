@@ -39,6 +39,7 @@ import (
 
 // OpenAIGatewayHandler handles OpenAI API gateway requests
 type OpenAIGatewayHandler struct {
+	responseDiagnostics        openAIResponseDiagnostics
 	compositeResolver          *service.CompositeRouteResolver
 	gatewayService             *service.OpenAIGatewayService
 	billingCacheService        *service.BillingCacheService
@@ -759,6 +760,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	needsResponses := nativeV2 || legacyCompact
+	var windowDeferred []int64
+	windowEstimate := -1
+	windowFallback := false
+	windowReplaySafe := sync.OnceValue(func() bool {
+		return apiKey.GroupID != nil && !videoRead && !imageIntent && service.OpenAIWindowReplaySafe(sessionHashBody)
+	})
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	requiredTransport := service.OpenAIUpstreamTransportAny
 	if videoRead {
@@ -789,6 +796,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			requestPayloadHashComputed = true
 		}
 		return requestPayloadHashValue
+	}
+	if needsResponses || len(body) >= 256<<10 {
+		if h.responseDiagnostics.repeated(apiKey.ID, getRequestPayloadHash(), time.Now()) {
+			reqLog.Info("openai.repeated_large_request", zap.Bool("compact", needsResponses), zap.Int("bytes", len(body)))
+		}
 	}
 
 	for {
@@ -826,6 +838,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if failoverClientGone(c) {
 				reqLog.Info("openai.account_select_aborted_client_disconnected", zap.Error(err))
 				return
+			}
+			// An estimate cannot reject a request. Restore only deferred (never
+			// attempted) candidates if the group has no preferred alternative.
+			if !windowFallback && len(windowDeferred) > 0 && filteredSource == "" {
+				for _, id := range windowDeferred {
+					delete(failedAccountIDs, id)
+				}
+				windowFallback = true
+				continue
 			}
 			reqLog.Warn("openai.account_select_failed",
 				zap.Error(openAICompatibleSelectionErrorForLog(err, requestPlatform)),
@@ -926,6 +947,23 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if !windowFallback && len(windowDeferred) < maxVideoCompatSkips && filteredSource == "" &&
+			account.IsOpenAI() && !imageIntent && !videoRead && len(body) >= 1024 &&
+			previousResponseID == "" && sameAccountRetryCount[account.ID] == 0 {
+			model := service.ResolveOpenAIAccountUpstreamModelForRequest(account, forwardModel, requireCompact)
+			if limit := h.gatewayService.OpenAIContextLimit(account.ID, model); limit > 0 && len(body) > limit && windowReplaySafe() {
+				if windowEstimate < 0 {
+					windowEstimate = service.EstimateOpenAIWindowInput(body)
+				}
+				if windowEstimate > limit {
+					releaseCompositePoolSelection(selection)
+					failedAccountIDs[account.ID] = struct{}{}
+					windowDeferred = append(windowDeferred, account.ID)
+					reqLog.Info("openai.context_window_deferred", zap.Int64("account_id", account.ID), zap.Int("limit", limit), zap.Int("estimated_input", windowEstimate))
+					continue
+				}
+			}
+		}
 		if videoRead && (!h.gatewayService.IsCodexVideoReadBridgeEnabled(selectionCtx, account, apiKey) || h.gatewayService.IsOpenAIOAuthRoutedToPlugin(account)) {
 			failedAccountIDs[account.ID] = struct{}{}
 			if selection.ReleaseFunc != nil {
@@ -1157,6 +1195,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := getRequestPayloadHash()
+			if res.Usage.InputTokens >= 100000 && res.Usage.CacheReadInputTokens < res.Usage.InputTokens/10 {
+				reqLog.Info("openai.long_input_low_cache", zap.Int64("account_id", account.ID), zap.Bool("compact", needsResponses),
+					zap.Int("input_tokens", res.Usage.InputTokens), zap.Int("cached_tokens", res.Usage.CacheReadInputTokens), zap.Int("switch_count", switchCount))
+			}
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)
 			// 池请求按选中平台计量 user×platform 配额（尝试 ctx 携带 resolved 平台）；
@@ -1266,12 +1308,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					if openAIFirstOutputFailoverExhausted(h.cfg, failoverErr, &firstOutputTimeoutSwitchCount) {
+					if (needsResponses || failoverErr.Reason == service.OpenAIContextLimitReason ||
+						failoverErr.Reason == service.OpenAIModelUnavailableReason) && !windowReplaySafe() {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					// 池模式：同账号重试
-					if failoverErr.RetryableOnSameAccount {
+					if failoverErr.RetryableOnSameAccount && !needsResponses {
 						retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 						if sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) {
 							sameAccountRetryCount[account.ID]++
@@ -1293,7 +1336,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 							continue
 						}
 					}
-					h.gatewayService.RecordOpenAIAccountSwitch()
+					// Same-account retries must never spend the rotation budget.
+					// Explicit compaction uses the group switch cap, not the shorter
+					// interactive first-token budget.
+					if !needsResponses && openAIFirstOutputFailoverExhausted(h.cfg, failoverErr, &firstOutputTimeoutSwitchCount) {
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						return
+					}
 					failedAccountIDs[account.ID] = struct{}{}
 					if lastFailoverErr == nil ||
 						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
@@ -1317,6 +1366,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 					switchCount++
+					h.gatewayService.RecordOpenAIAccountSwitch()
 					if filteredSource != "" {
 						// Never read, refresh or replace the caller's sticky binding
 						// during alternate selection or post-slot admission.
@@ -1475,7 +1525,8 @@ func (h *OpenAIGatewayHandler) normalizeOpenAIResponsesCompactRequest(c *gin.Con
 }
 
 func (h *OpenAIGatewayHandler) logOpenAIRemoteCompactOutcome(c *gin.Context, startedAt time.Time) {
-	if !isOpenAILegacyCompactPath(c) {
+	native := service.IsOpenAINativeCompactionV2(c)
+	if !isOpenAILegacyCompactPath(c) && !native {
 		return
 	}
 
@@ -1515,6 +1566,7 @@ func (h *OpenAIGatewayHandler) logOpenAIRemoteCompactOutcome(c *gin.Context, sta
 	fields := []zap.Field{
 		zap.String("component", "handler.openai_gateway.responses"),
 		zap.Bool("remote_compact", true),
+		zap.Bool("native_v2", native),
 		zap.String("compact_outcome", outcome),
 		zap.Int("status_code", status),
 		zap.Int64("latency_ms", latencyMs),
@@ -1523,7 +1575,7 @@ func (h *OpenAIGatewayHandler) logOpenAIRemoteCompactOutcome(c *gin.Context, sta
 	}
 
 	if c != nil {
-		if userAgent := strings.TrimSpace(c.GetHeader("User-Agent")); userAgent != "" {
+		if userAgent := strings.TrimSpace(c.GetHeader("User-Agent")); !native && userAgent != "" {
 			fields = append(fields, zap.String("request_user_agent", userAgent))
 		}
 		if v, ok := c.Get(opsModelKey); ok {
@@ -4289,7 +4341,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						zap.Int("retry_payload_bytes", len(retryPayload)),
 					)
 				}
-				if waitForWSSameAccountRetry(account, failoverErr) {
+				compactAttempt := service.HasCompactionTriggerInInput(wsAttemptMessage)
+				if (compactAttempt || failoverErr.Reason == service.OpenAIContextLimitReason ||
+					failoverErr.Reason == service.OpenAIModelUnavailableReason) &&
+					(apiKey.GroupID == nil || !service.OpenAIWindowReplaySafe(wsAttemptMessage)) {
+					closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+					return
+				}
+				if !compactAttempt && waitForWSSameAccountRetry(account, failoverErr) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
 					}
@@ -4586,6 +4645,14 @@ func (h *OpenAIGatewayHandler) handleConcurrencyError(c *gin.Context, err error,
 func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr == nil {
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
+		return
+	}
+	if failoverErr.Reason == service.OpenAIContextLimitReason || failoverErr.Reason == service.OpenAIModelUnavailableReason {
+		code := "model_not_available"
+		if failoverErr.Reason == service.OpenAIContextLimitReason {
+			code = "context_length_exceeded"
+		}
+		h.handleStreamingAwareErrorWithCode(c, failoverErr.ClientStatusCode, "invalid_request_error", code, failoverErr.ClientMessage, streamStarted, false)
 		return
 	}
 	if failoverErr.Reason == service.OpenAIRequestFilteredReason {
@@ -5157,6 +5224,14 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	if failoverErr != nil {
 		if reason := strings.TrimSpace(string(failoverErr.Reason)); reason != "" {
 			errorCode = reason
+		}
+		if failoverErr.Reason == service.OpenAIContextLimitReason || failoverErr.Reason == service.OpenAIModelUnavailableReason {
+			service.MarkOpsStreamErrorValue(c, service.OpsStreamError{
+				ErrType: "invalid_request_error", Code: errorCode, Message: failoverErr.ClientMessage,
+				IntendedStatus: failoverErr.ClientStatusCode, RequestScoped: true,
+			})
+			closeOpenAIClientWS(conn, coderws.StatusPolicyViolation, failoverErr.ClientMessage)
+			return
 		}
 		if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
 			intendedStatus = http.StatusServiceUnavailable

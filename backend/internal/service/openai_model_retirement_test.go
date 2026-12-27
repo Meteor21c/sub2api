@@ -183,13 +183,12 @@ func TestGPT55RetirementCompactFallbackKeepsSelectedModel(t *testing.T) {
 			Credentials: map[string]any{"access_token": "test-token"}, Extra: map[string]any{"openai_passthrough": passthrough}}
 		upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"compact","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`))}}
 		svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-5.5"}}, httpUpstream: upstream}
-		require.Empty(t, svc.resolveOpenAICompactFallbackModel(account, "gpt-6.1-sol"))
 		c := newOpenAICompactFallbackTestContext(t, "/v1/responses/compact")
 		_, err := svc.Forward(context.Background(), c, account, []byte(`{"model":"gpt-6.1-sol","input":[],"instructions":"compact","stream":false}`))
 		require.NoError(t, err)
 		require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(upstream.lastBody, "model").String())
 		account.Type = AccountTypeAPIKey
-		require.Equal(t, "gpt-5.5", svc.resolveOpenAICompactFallbackModel(account, "gpt-6.1-sol"))
+		require.Equal(t, "gpt-6.1-sol", resolveOpenAIAccountUpstreamModelForRequest(account, "gpt-6.1-sol", true))
 	}
 }
 
@@ -212,8 +211,7 @@ func TestGPT55RetirementSchedulerAndDiagnosis(t *testing.T) {
 	ok, reason := scheduler.isAccountRequestCompatibleReason(ctx, &oauth, OpenAIAccountScheduleRequest{RequestedModel: "gpt-6.1-sol", RequireCompact: true})
 	require.False(t, ok)
 	require.Equal(t, "model_not_supported", reason)
-	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-6.1-sol"}}}
-	require.Empty(t, svc.resolveOpenAICompactFallbackModel(&oauth, "gpt-6.1-sol"), "native compact retries must not use a retired explicit target")
+	require.Equal(t, "gpt-6.1-sol", resolveOpenAIAccountUpstreamModelForRequest(&oauth, "gpt-6.1-sol", false))
 	oauth.Credentials = map[string]any{"compact_model_mapping": map[string]any{"gpt-5.5": "gpt-6.1-sol"}}
 	ok, _ = scheduler.isAccountRequestCompatibleReason(ctx, &oauth, OpenAIAccountScheduleRequest{RequestedModel: "gpt-5.5", RequireCompact: true})
 	require.True(t, ok, "an explicit compact replacement remains usable")

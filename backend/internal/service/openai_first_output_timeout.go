@@ -22,6 +22,7 @@ import (
 const (
 	openAIFirstOutputStageMemoryLimit        = 64 * 1024
 	openAIFirstOutputStageMaxBytes           = 8 * 1024 * 1024
+	openAICompactStageMaxBytes               = 32 * 1024 * 1024
 	openAIFirstOutputScannerFramingAllowance = 64
 	openAIFirstOutputGuardQueueSize          = 1
 	openAIDefaultStreamQueueSize             = 16
@@ -69,12 +70,16 @@ func openAIFirstOutputEventQueueSize(guardFirstOutput bool) int {
 }
 
 func openAIFirstOutputDynamicScanLines(guardActive *atomic.Bool) bufio.SplitFunc {
+	return openAIGuardedScanLines(guardActive, openAIFirstOutputStageMaxBytes)
+}
+
+func openAIGuardedScanLines(guardActive *atomic.Bool, budget int) bufio.SplitFunc {
 	return func(data []byte, atEOF bool) (advance int, token []byte, err error) {
 		advance, token, err = bufio.ScanLines(data, atEOF)
 		if err != nil || guardActive == nil || !guardActive.Load() {
 			return advance, token, err
 		}
-		limit := openAIFirstOutputStageMaxBytes + openAIFirstOutputScannerFramingAllowance
+		limit := budget + openAIFirstOutputScannerFramingAllowance
 		if token != nil {
 			if len(token) > limit {
 				return 0, nil, errOpenAIFirstOutputScannerLimit

@@ -673,6 +673,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if upstreamMsg == "" {
 			upstreamMsg = http.StatusText(resp.StatusCode)
 		}
+		if turn == 1 && !cyberHit {
+			if failure := s.classifyResponsesCapabilityFailure(c, account, actualModel, resp.StatusCode, resp.Header, respBody, upstreamMsg, true, HasCompactionTriggerInInput(body)); failure != nil {
+				return nil, failure
+			}
+		}
 		shouldFailover := s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody)
 		if account.Platform == PlatformGrok {
 			shouldFailover = s.shouldFailoverGrokUpstreamError(resp.StatusCode, respBody)
@@ -721,6 +726,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	wroteDownstream := false
 	pendingClientMessages := make([][]byte, 0, 4)
 	pendingClientMessageBytes := int64(0)
+	compactFirstTurn := turn == 1 && account.IsOpenAI() && HasCompactionTriggerInInput(body)
+	stageLimit := int64(openAIFirstOutputStageMaxBytes)
+	if compactFirstTurn {
+		stageLimit = openAICompactStageMaxBytes
+	}
 	capacityFailoverSuppressedLogged := false
 	clientDisconnected := false
 	officialOpenAIResponses := account != nil && account.Platform == PlatformOpenAI
@@ -953,6 +963,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			// A disconnected client needs this attempt drained for usage, not replayed,
 			// even when only non-semantic heartbeats were delivered.
+			if !clientDisconnected && !wroteDownstream && turn == 1 && eventType == "response.failed" {
+				if failure := s.classifyResponsesCapabilityFailure(c, account, mappedModel, http.StatusBadRequest, resp.Header, upstreamMessage, errMessage, true, compactFirstTurn); failure != nil {
+					return nil, failure
+				}
+			}
 			if !clientDisconnected && !wroteDownstream && shouldFailover && (turn == 1 || statusCode == http.StatusTooManyRequests) {
 				if account.Platform == PlatformGrok {
 					return nil, newOpenAIUpstreamFailoverError(statusCode, resp.Header, upstreamMessage, errMessage, false)
@@ -1000,8 +1015,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				openAIStreamDataStartsClientOutput(string(clientMessage), eventType) ||
 				isOpenAIWSTerminalEvent(eventType)
 			if stageBeforeSemanticOutput && !commitStagedMessages && !isKeepalive {
-				if pendingClientMessageBytes+int64(len(clientMessage)) > openAIFirstOutputStageMaxBytes {
-					return nil, s.newOpenAIStreamFailoverError(
+				if pendingClientMessageBytes+int64(len(clientMessage)) > stageLimit {
+					failure := s.newOpenAIStreamFailoverError(
 						c,
 						account,
 						true,
@@ -1010,6 +1025,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						"OpenAI WS HTTP bridge first-output staging limit exceeded",
 						resp.Header,
 					)
+					failure.RetryableOnSameAccount = false
+					return nil, failure
 				}
 				pendingClientMessages = append(pendingClientMessages, append([]byte(nil), clientMessage...))
 				pendingClientMessageBytes += int64(len(clientMessage))

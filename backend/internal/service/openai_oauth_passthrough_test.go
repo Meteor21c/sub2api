@@ -3013,7 +3013,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_PopulatesUpstreamModel(t *testing
 	}
 }
 
-func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamModelAndResetsObserver(t *testing.T) {
+func TestOpenAIGatewayService_OAuthPassthrough_CompactRotationKeepsModelAndResetsObserver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	rec := httptest.NewRecorder()
@@ -3026,7 +3026,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamMod
 	failedSSE := "event: response.failed\n" +
 		`data: {"type":"response.failed","response":{"id":"resp_fail","model":"gpt-5.5","status":"failed","error":{"code":"model_not_found","message":"model not found"}}}` + "\n\n"
 	succeededSSE := "event: response.completed\n" +
-		`data: {"type":"response.completed","response":{"id":"resp_ok","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":8,"output_tokens":3}}}` + "\n\n"
+		`data: {"type":"response.completed","response":{"id":"resp_ok","model":"gpt-6.2-sol","status":"completed","output":[],"usage":{"input_tokens":8,"output_tokens":3}}}` + "\n\n"
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
 		{
 			StatusCode: http.StatusOK,
@@ -3041,6 +3041,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamMod
 	}}
 
 	svc := &OpenAIGatewayService{
+		accountRepo:  &stubOpenAIAccountRepo{},
 		cfg:          &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-5.4"}},
 		httpUpstream: upstream,
 	}
@@ -3059,16 +3060,23 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactFallbackUpdatesUpstreamMod
 		Schedulable: true,
 	}
 
-	body := []byte(`{"model":"gpt-5.5","stream":true,"instructions":"compact","input":[{"type":"compaction_trigger"}]}`)
+	body := []byte(`{"model":"gpt-6.2-sol","stream":true,"instructions":"compact","input":[{"type":"compaction_trigger"}]}`)
 	result, err := svc.Forward(context.Background(), c, account, body)
+	var failure *UpstreamFailoverError
+	require.ErrorAs(t, err, &failure)
+	require.Nil(t, result)
+	require.Len(t, upstream.bodies, 1)
+	require.Empty(t, rec.Body.String())
+	account.ID++
+	result, err = svc.Forward(context.Background(), c, account, body)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, "gpt-5.5", gjson.GetBytes(upstream.bodies[0], "model").String())
-	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.bodies[1], "model").String())
-	require.Equal(t, "gpt-5.5", result.Model)
-	require.Equal(t, "gpt-5.4", result.UpstreamModel)
-	require.Equal(t, "gpt-5.4", result.UpstreamResponseModel)
+	require.Equal(t, "gpt-6.2-sol", gjson.GetBytes(upstream.bodies[0], "model").String())
+	require.Equal(t, "gpt-6.2-sol", gjson.GetBytes(upstream.bodies[1], "model").String())
+	require.Equal(t, "gpt-6.2-sol", result.Model)
+	require.Equal(t, "gpt-6.2-sol", result.UpstreamModel)
+	require.Equal(t, "gpt-6.2-sol", result.UpstreamResponseModel)
 	require.False(t, result.UpstreamResponseModelConflict)
 	mismatch := upstreamModelMismatch(result.UpstreamModel, result.UpstreamResponseModel)
 	require.NotNil(t, mismatch)

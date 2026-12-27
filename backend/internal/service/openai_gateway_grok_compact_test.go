@@ -308,8 +308,8 @@ func TestForwardGrokResponsesRemoteCompactionV2Errors(t *testing.T) {
 
 		_, err := svc.forwardGrokResponses(context.Background(), c, account, compactBody, "grok-4.7", true, time.Now())
 		require.Error(t, err)
-		_, leaked := asOpenAICompactFallbackSignal(err)
-		require.False(t, leaked)
+		var leaked *UpstreamFailoverError
+		require.NotErrorAs(t, err, &leaked)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		require.Equal(t, "context_length_exceeded", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
 	})

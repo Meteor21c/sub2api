@@ -129,8 +129,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	firstOutputProgressObserved := false
 	bufferedWriter := bufio.NewWriterSize(w, 4*1024)
 	var firstOutputStage *openAIFirstOutputStage
+	stageBudget := openAIFirstOutputStageMaxBytes
+	if isExplicitOpenAICompactContext(c) {
+		stageBudget = openAICompactStageMaxBytes
+	}
 	if stageFirstOutput {
-		firstOutputStage = newDefaultOpenAIFirstOutputStage()
+		firstOutputStage = newOpenAIFirstOutputStage(int64(stageBudget))
 		defer func() {
 			if err := firstOutputStage.Close(); err != nil {
 				logger.LegacyPrintf("service.openai_gateway", "OpenAI first-output staging cleanup failed: account=%d model=%s error=%v", account.ID, originalModel, err)
@@ -173,9 +177,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 	scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, nil))
 	if stageFirstOutput {
-		scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, openAIFirstOutputDynamicScanLines(&firstOutputScanGuard)))
+		scanner.Split(newBoundedSSESplit(s.cfg, maxLineSize, openAIGuardedScanLines(&firstOutputScanGuard, stageBudget)))
 	}
-	documentScanner := newOpenAISSEJSONDocumentScanner(scanner)
+	documentScanner := newOpenAIResponseLineScanner(c, account, scanner)
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -284,6 +288,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			logger.LegacyPrintf("service.openai_gateway", "%s: account=%d model=%s error=%v", message, account.ID, originalModel, err)
 			failoverErr := s.newOpenAIStreamFailoverError(c, account, false, upstreamRequestID, nil, message)
 			failoverErr.SafeToFailoverAfterWrite = true
+			failoverErr.RetryableOnSameAccount = false
 			streamEarlyErr = failoverErr
 			_ = resp.Body.Close()
 			return
@@ -454,12 +459,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			return nil, nil, false
 		}
 		if errors.Is(scanErr, errOpenAIFirstOutputScannerLimit) && !firstOutputProgressObserved {
-			logger.LegacyPrintf("service.openai_gateway", "SSE token exceeded guarded first-output limit: account=%d limit=%d error=%v", account.ID, openAIFirstOutputStageMaxBytes+openAIFirstOutputScannerFramingAllowance, scanErr)
+			logger.LegacyPrintf("service.openai_gateway", "SSE token exceeded guarded first-output limit: account=%d limit=%d error=%v", account.ID, stageBudget+openAIFirstOutputScannerFramingAllowance, scanErr)
 			failoverErr := s.newOpenAIStreamFailoverError(
 				c, account, false, upstreamRequestID, nil,
 				"OpenAI SSE line exceeds guarded first-output limit",
 			)
 			failoverErr.SafeToFailoverAfterWrite = true
+			failoverErr.RetryableOnSameAccount = false
 			return resultWithUsage(), failoverErr, true
 		}
 		if errors.Is(scanErr, errSSETransportLimit) && stageFirstOutput && !firstOutputProgressObserved {
@@ -469,6 +475,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				"OpenAI SSE event exceeds first-output transport limit: "+scanErr.Error(),
 			)
 			failoverErr.SafeToFailoverAfterWrite = true
+			failoverErr.RetryableOnSameAccount = false
 			return resultWithUsage(), failoverErr, true
 		}
 		if errors.Is(scanErr, bufio.ErrTooLong) && stageFirstOutput && !firstOutputProgressObserved {
@@ -478,6 +485,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				"OpenAI SSE line exceeds guarded first-output limit",
 			)
 			failoverErr.SafeToFailoverAfterWrite = true
+			failoverErr.RetryableOnSameAccount = false
 			return resultWithUsage(), failoverErr, true
 		}
 		if sawTerminalEvent {
@@ -646,7 +654,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				}
 				outputStarted := openAIStreamClientOutputStarted(c, clientOutputStarted)
 				if !outputStarted && !cyberHit {
-					if compactErr := newOpenAICompactFallbackSignal(c, dataBytes, failedMessage); compactErr != nil {
+					if compactErr := s.responsesCapabilityFailure(c, account, mappedModel, http.StatusBadRequest, resp.Header, dataBytes, failedMessage, false); compactErr != nil {
 						sawFailedEvent = true
 						streamEarlyErr = compactErr
 						return
@@ -2000,6 +2008,11 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 		}
 	}
 
+	if gjson.GetBytes(body, "status").Str == "failed" {
+		if failure := s.responsesCapabilityFailure(c, account, mappedModel, http.StatusBadRequest, resp.Header, body, extractUpstreamErrorMessage(body), false); failure != nil {
+			return nil, failure
+		}
+	}
 	usageValue, usageOK := extractOpenAIUsageFromJSONBytes(body)
 	if !usageOK {
 		if bodyLooksLikeSSE {
@@ -2050,6 +2063,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 		c.Writer.Header().Set("Content-Type", contentType)
 	}
 
+	body = stripCodexResponsePlaceholders(c, account, body)
 	if !writeOpenAICompactSSEBridgeWithStream(c, resp.StatusCode, body, opts.bridgeSSE) {
 		c.Data(resp.StatusCode, contentType, body)
 	}
@@ -2106,7 +2120,7 @@ func (s *OpenAIGatewayService) handleSSEToJSONWithOptions(resp *http.Response, c
 			msg = "Upstream compact response failed"
 		}
 		if !opts.convertGrokCompact {
-			if compactErr := newOpenAICompactFallbackSignal(c, terminalPayload, msg); compactErr != nil {
+			if compactErr := s.responsesCapabilityFailure(c, account, mappedModel, http.StatusBadRequest, resp.Header, terminalPayload, msg, false); compactErr != nil {
 				return nil, compactErr
 			}
 		}
@@ -2194,6 +2208,9 @@ func (s *OpenAIGatewayService) handleSSEToJSONWithOptions(resp *http.Response, c
 		if contentType == "" {
 			contentType = "text/event-stream"
 		}
+	}
+	if ok {
+		body = stripCodexResponsePlaceholders(c, account, body)
 	}
 	if !writeOpenAICompactSSEBridgeWithStream(c, resp.StatusCode, body, opts.bridgeSSE) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data

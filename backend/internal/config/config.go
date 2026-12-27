@@ -1150,8 +1150,8 @@ type GatewayConfig struct {
 	// OpenAIPassthroughAllowTimeoutHeaders: OpenAI 透传模式是否放行客户端超时头
 	// 关闭（默认）可避免 x-stainless-timeout 等头导致上游提前断流。
 	OpenAIPassthroughAllowTimeoutHeaders bool `mapstructure:"openai_passthrough_allow_timeout_headers"`
-	// OpenAICompactModel: /responses/compact 上游使用的模型。
-	// compact 端点支持模型滞后于普通 /responses 时，可用该配置降级规避上游错误。
+	// Deprecated: parsed for compatibility only. Compression no longer changes
+	// the selected model using a process-wide default.
 	OpenAICompactModel string `mapstructure:"openai_compact_model"`
 	// AlphaSearch: 独立搜索端点的进程内用户并发限制。
 	AlphaSearch AlphaSearchConfig `mapstructure:"alpha_search"`
@@ -2623,7 +2623,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
 	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)
 	viper.SetDefault("gateway.openai_passthrough_allow_timeout_headers", false)
-	viper.SetDefault("gateway.openai_compact_model", "gpt-5.5")
+	viper.SetDefault("gateway.openai_compact_model", "")
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
 	viper.SetDefault("gateway.alpha_search.max_concurrent_per_user", 3)
 	viper.SetDefault("gateway.alpha_search.wait_timeout_seconds", 15)

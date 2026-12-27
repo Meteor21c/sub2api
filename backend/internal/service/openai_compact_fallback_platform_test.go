@@ -15,16 +15,15 @@ import (
 )
 
 func TestResolveOpenAICompactFallbackModelKeepsGlobalOpenAIModelOffForeignPlatforms(t *testing.T) {
-	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-5.4"}}}
 	tests := []struct {
 		name    string
 		account *Account
 		want    string
 	}{
 		{
-			name:    "openai api key keeps the global fallback",
+			name:    "openai api key retains original model",
 			account: &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
-			want:    "gpt-5.4",
+			want:    "",
 		},
 		{
 			name:    "deepseek with empty mapping never receives an OpenAI model",
@@ -44,11 +43,11 @@ func TestResolveOpenAICompactFallbackModelKeepsGlobalOpenAIModelOffForeignPlatfo
 			want: "",
 		},
 		{
-			name: "deepseek mapping that declares the fallback is honored and mapped",
+			name: "deepseek declaring 5.4 does not change the selected model",
 			account: &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: map[string]any{
 				"model_mapping": map[string]any{"gpt-5.4": "deepseek-v4-pro"},
 			}},
-			want: "deepseek-v4-pro",
+			want: "",
 		},
 		{
 			name: "account compact_model_mapping still wins on any platform",
@@ -60,7 +59,10 @@ func TestResolveOpenAICompactFallbackModelKeepsGlobalOpenAIModelOffForeignPlatfo
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, svc.resolveOpenAICompactFallbackModel(tt.account, "deepseek-v4-flash"))
+			if tt.want == "" {
+				tt.want = "deepseek-v4-flash"
+			}
+			require.Equal(t, tt.want, resolveOpenAICompactForwardModel(tt.account, "deepseek-v4-flash"))
 		})
 	}
 }
@@ -118,7 +120,7 @@ func TestOpenAIGatewayForwardDoesNotSendGlobalOpenAICompactModelToDeepSeek(t *te
 	}
 }
 
-func TestOpenAIGatewayForwardHonorsDeclaredCompactFallbackOnDeepSeek(t *testing.T) {
+func TestOpenAIGatewayForwardDoesNotSwitchModelEvenWithDeclaredAliasOnDeepSeek(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, body := deepSeekNativeCompactRequest(t)
 	upstream := &httpUpstreamRecorder{responses: []*http.Response{
@@ -139,8 +141,8 @@ func TestOpenAIGatewayForwardHonorsDeclaredCompactFallbackOnDeepSeek(t *testing.
 
 	result, err := svc.Forward(context.Background(), c, account, body)
 
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.Len(t, upstream.bodies, 2)
-	require.Equal(t, "deepseek-v4-pro", gjson.GetBytes(upstream.bodies[1], "model").String())
+	require.Error(t, err)
+	require.Nil(t, result)
+	require.Len(t, upstream.bodies, 1)
+	require.Equal(t, "deepseek-v4-flash", gjson.GetBytes(upstream.bodies[0], "model").String())
 }
