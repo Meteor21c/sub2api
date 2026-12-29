@@ -178,7 +178,7 @@ export async function createFzyAssetQueue(options = {}) {
     if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !idempotencyKey || idempotencyKey.length > 512)) throw new Error('Invalid reservation idempotency key')
     const dedupeKey = idempotencyKey ? digest(`${scope}\0${idempotencyKey}`) : null
     const media = body.content.map((item, index) => ({ item, index, type: MEDIA[item?.type] })).filter(row => row.type)
-    if (media.length > 11) throw new Error('At most 11 media inputs are allowed')
+    if (media.length > 50) throw new Error('At most 50 media inputs are allowed')
     const refs = []
     for (const { item, index, type } of media) {
       const url = item[item.type]?.url

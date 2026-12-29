@@ -50,7 +50,8 @@ const imageModels = new Set([
 const fzyDoubaoModels = new Set([
   'doubao-seedance-2.0', 'doubao-seedance-2.0-fast',
   'doubao-seedance-2.0-mini', 'doubao-seedance-2.5',
-  'doubao-seedance-1.5-pro',
+  'doubao-seedance-2.5-flash', 'doubao-seedance-2.6',
+  'doubao-seedance-2.6-flash', 'doubao-seedance-1.5-pro',
 ])
 const fzyKlingModels = new Set(['kling-v3', 'kling-v3-omni'])
 const fzyAdditionalModels = new Set(['MiniMax-H3', 'tencent-mps-superres'])
@@ -532,9 +533,28 @@ function normalizeModel(model) {
 }
 
 function videoDurationRange(model) {
-  if (model === 'doubao-seedance-2.5') return [4, 30]
+  if (['doubao-seedance-2.5', 'doubao-seedance-2.5-flash', 'doubao-seedance-2.6', 'doubao-seedance-2.6-flash'].includes(model)) return [4, 30]
   if (model === 'doubao-seedance-1.5-pro') return [4, 12]
   return [fzyKlingModels.has(model) ? 3 : 4, 15]
+}
+
+function fzyAllowedSeedanceResolutions(model) {
+  if (model === 'doubao-seedance-2.6') return ['720p', '1080p', '4K']
+  if (model === 'doubao-seedance-2.6-flash') return ['480p', '720p', '1080p']
+  if (['doubao-seedance-2.0-fast', 'doubao-seedance-2.0-mini', 'doubao-seedance-2.5-flash'].includes(model)) return ['480p', '720p']
+  if (['doubao-seedance-2.0', 'doubao-seedance-2.5'].includes(model)) return ['480p', '720p', '1080p', '4K']
+  return null
+}
+
+function fzyExtractDraftTaskID(body) {
+  const direct = String(body?.draft_task_id || body?.draftTaskId || body?.draft_task?.id || '').trim()
+  if (direct) return direct
+  if (Array.isArray(body?.content)) {
+    const item = body.content.find((entry) => entry && String(entry.type || '').toLowerCase() === 'draft_task')
+    const nested = String(item?.draft_task?.id || item?.id || '').trim()
+    if (nested) return nested
+  }
+  return ''
 }
 
 function mcpResponse(id, result) {
@@ -600,9 +620,9 @@ function toolsFor(profile) {
         properties: {
           model: commonString('Exact authorized video model; defaults to doubao-seedance-2.0-fast.'),
           prompt: commonString('Video prompt, up to 1300 characters.'),
-          duration: { type: 'integer', minimum: 3, maximum: 30, description: 'Duration in seconds; allowed range depends on model, defaults to 5.' },
+          duration: { type: 'integer', minimum: -1, maximum: 30, description: 'Duration in seconds (-1 lets supported Seedance models auto-select); allowed range depends on model, defaults to 5.' },
           resolution: { type: 'string', enum: ['480p', '720p', '1080p', '4K'] },
-          aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] },
+          aspect_ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'] },
           mode: { type: 'string', enum: ['text_with_reference', 'start_end_frame', 'std', 'pro', '4k'] },
           audio: { type: 'boolean' },
           reference_images: { type: 'array', items: commonString('Public reference image/video URL.') },
@@ -1226,13 +1246,32 @@ function fzyReferenceKind({ prefix, url }) {
   return ['.mp4', '.mov', '.webm', '.m4v'].includes(ext) ? 'video' : ['.mp3', '.wav'].includes(ext) ? 'audio' : 'image'
 }
 
+function fzyReferenceLimits(model) {
+  if (model === 'doubao-seedance-2.5' || model === 'doubao-seedance-2.6') return { image: 30, video: 10, audio: 10, total: 50 }
+  if (model === 'doubao-seedance-2.6-flash') return { image: 10, video: 5, audio: 5, total: 20 }
+  if (fzyDoubaoModels.has(model)) return { image: 9, video: 3, audio: 3, total: 15 }
+  if (model === 'MiniMax-H3') return { total: 10 }
+  return { total: 9 }
+}
+
 async function validateFzyReferences(body) {
-  if (extractReferenceURLs(body).length > (body?.model === 'doubao-seedance-2.5' || body?.model === 'MiniMax-H3' ? 10 : 9)) return false
+  const model = normalizeModel(body?.model)
+  const limits = fzyReferenceLimits(model)
+  const refURLs = extractReferenceURLs(body)
+  if (refURLs.length > limits.total) return false
+  if (limits.image !== undefined) {
+    const counts = { image: 0, video: 0, audio: 0 }
+    for (const raw of refURLs) {
+      const kind = fzyReferenceKind(splitReference(raw))
+      counts[kind] = (counts[kind] || 0) + 1
+    }
+    if (counts.image > limits.image || counts.video > limits.video || counts.audio > limits.audio) return false
+  }
   const values = [
-    ...extractReferenceURLs(body),
+    ...refURLs,
     String(body?.start_image_url || '').trim(),
     String(body?.end_image_url || '').trim(),
-    ...(body?.model === 'tencent-mps-superres' ? [String(body?.url || '').trim()] : []),
+    ...(model === 'tencent-mps-superres' ? [String(body?.url || '').trim()] : []),
   ].filter(Boolean).map((value) => splitReference(value).url)
   for (const value of values) {
     if (value.length > 8192 || !(await checkedPublicURL(value))) return false
@@ -1285,7 +1324,38 @@ function buildFzyBody(body) {
       content.push({ type: `${kind}_url`, [`${kind}_url`]: { url }, role })
     }
     if (model === 'MiniMax-H3') return { model, content, ratio, resolution, duration, aigc_watermark: false }
-    return { model, content, generate_audio: audio, ratio, resolution, duration, watermark: false }
+    const payload = { model, content, generate_audio: audio, ratio, resolution, duration, watermark: false }
+    const taskType = String(body?.omni_reference_task_type || '').trim().toLowerCase()
+    if (['auto', 'reference', 'edit', 'extend'].includes(taskType)) {
+      payload.omni_reference_task_type = taskType
+      if (taskType === 'edit') { payload.ratio = 'adaptive'; payload.duration = -1 }
+      else if (taskType === 'extend') { payload.ratio = 'adaptive' }
+    }
+    const outputFormat = String(body?.output_format || '').trim().toLowerCase()
+    if (['mp4', 'mov'].includes(outputFormat)) payload.output_format = outputFormat
+    if (typeof body?.return_last_frame === 'boolean') payload.return_last_frame = body.return_last_frame
+    if (body?.execution_expires_after !== undefined) {
+      const expires = asInt(body.execution_expires_after, NaN)
+      if (Number.isInteger(expires) && expires >= 3600 && expires <= 259200) payload.execution_expires_after = expires
+    }
+    if (body?.priority !== undefined) {
+      const priority = asInt(body.priority, NaN)
+      if (Number.isInteger(priority) && priority >= 0 && priority <= 9) payload.priority = priority
+    }
+    if (Array.isArray(body?.tools)) {
+      const tools = body.tools.filter((tool) => tool && tool.type === 'web_search').map(() => ({ type: 'web_search' }))
+      if (tools.length) payload.tools = tools
+    }
+    if (typeof body?.safety_identifier === 'string') {
+      const safetyID = body.safety_identifier.trim()
+      if (safetyID && safetyID.length <= 64 && /^[\x21-\x7e]+$/.test(safetyID)) payload.safety_identifier = safetyID
+    }
+    if (model === 'doubao-seedance-2.5') {
+      if (body?.draft === true) { payload.draft = true; payload.resolution = '480p' }
+      const draftTaskID = fzyExtractDraftTaskID(body)
+      if (draftTaskID) content.push({ type: 'draft_task', draft_task: { id: draftTaskID } })
+    }
+    return payload
   }
   if (fzyKlingModels.has(model)) {
     const refURLs = refs.map((item) => item.url)
@@ -1491,11 +1561,34 @@ async function handleFzyProvider(req, res, parsed) {
     if (prompt.length > 1300) { json(res, 400, { error: { message: 'prompt must not exceed 1300 characters' } }); return }
     const [minimumDuration, maximumDuration] = videoDurationRange(model)
     const duration = body?.duration === undefined ? 5 : asInt(body.duration, NaN)
-    if (model !== 'tencent-mps-superres' && (!Number.isFinite(duration) || duration < minimumDuration || duration > maximumDuration)) {
+    const autoDurationAllowed = duration === -1 && fzyDoubaoModels.has(model)
+    if (model !== 'tencent-mps-superres' && !autoDurationAllowed && (!Number.isFinite(duration) || duration < minimumDuration || duration > maximumDuration)) {
       json(res, 400, { error: { message: `duration must be between ${minimumDuration} and ${maximumDuration} seconds` } }); return
     }
+    const allowedSeedanceRes = fzyAllowedSeedanceResolutions(model)
+    if (allowedSeedanceRes) {
+      const targetRes = normalizedResolution(model, body?.resolution)
+      if (!allowedSeedanceRes.includes(targetRes)) {
+        json(res, 400, { error: { message: `${model} supports only resolutions: ${allowedSeedanceRes.join(', ')}` } }); return
+      }
+      if (['doubao-seedance-2.6', 'doubao-seedance-2.6-flash'].includes(model) && (body?.draft === true || fzyExtractDraftTaskID(body))) {
+        json(res, 400, { error: { message: `${model} does not support Draft mode` } }); return
+      }
+      if (model === 'doubao-seedance-2.5' && body?.draft === true && targetRes !== '480p') {
+        json(res, 400, { error: { message: 'Seedance 2.5 Draft mode supports only 480p resolution' } }); return
+      }
+    }
+    if (body?.omni_reference_task_type !== undefined) {
+      const taskType = String(body.omni_reference_task_type || '').trim().toLowerCase()
+      if (!['auto', 'reference', 'edit', 'extend'].includes(taskType)) {
+        json(res, 400, { error: { message: 'omni_reference_task_type must be auto, reference, edit, or extend' } }); return
+      }
+    }
+    if (body?.output_format !== undefined && !['mp4', 'mov'].includes(String(body.output_format || '').trim().toLowerCase())) {
+      json(res, 400, { error: { message: 'output_format must be mp4 or mov' } }); return
+    }
     if (!(await validateFzyReferences(body))) {
-      json(res, 400, { error: { message: 'reference URLs must be public HTTP/HTTPS URLs' } }); return
+      json(res, 400, { error: { message: 'reference URLs must be public HTTP/HTTPS URLs and within model limits' } }); return
     }
     if (model === 'tencent-mps-superres') {
       if (!String(body?.url || '').trim() || ![30,60,120].includes(Number(body.frameRate ?? body.frame_rate)) || !['720p','1080p','2k','4k'].includes(normalizedResolution(model,body.resolution))) {json(res,400,{error:{message:'请选择源视频、清晰度和帧率档位'}});return}

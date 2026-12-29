@@ -491,7 +491,8 @@ test('FZYinghe exposes only authorized models and checks model-specific duration
     assert.equal(models.status, 200)
     assert.deepEqual((await models.json()).data.map((item) => item.id).sort(), [
       'doubao-seedance-1.5-pro', 'doubao-seedance-2.0', 'doubao-seedance-2.0-fast',
-      'doubao-seedance-2.0-mini', 'doubao-seedance-2.5', 'kling-v3', 'kling-v3-omni',
+      'doubao-seedance-2.0-mini', 'doubao-seedance-2.5', 'doubao-seedance-2.5-flash',
+      'doubao-seedance-2.6', 'doubao-seedance-2.6-flash', 'kling-v3', 'kling-v3-omni',
       'MiniMax-H3', 'tencent-mps-superres',
     ].sort())
     for (const [model, duration, error] of [
@@ -937,5 +938,81 @@ test('expired successful MPS without observed output tokens never invents usage 
       assert.equal(body.video.url, billingOnly ? `/v1/videos/${taskID}/content` : undefined)
     }
     assert.equal(calls, 0)
+  } finally { await stopBridge(bridge); await stopMock(mock) }
+})
+
+test('Seedance 2.5 4K, auto duration, official options, and Seedance 2.6 guards match upstream docs', async () => {
+  const requests = []
+  const mock = await startMock(async (req, res) => {
+    const body = JSON.parse((await readBody(req)).toString('utf8') || '{}')
+    requests.push({ method: req.method, path: req.url, body })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ id: `cgt-test-${requests.length}`, status: 'queued' }))
+  })
+  const bridge = await startBridge({ FZYINGHE_BASE_URL: mock.base, FZY_AUTO_ASSETS_ENABLED: 'false' })
+  const headers = { Authorization: 'Bearer test-provider', 'Content-Type': 'application/json' }
+  try {
+    const r25 = await fetch(`${bridge.base}/provider/fzyinghe/v1/videos`, {
+      method: 'POST', headers,
+      body: JSON.stringify({
+        model: 'doubao-seedance-2.5',
+        prompt: 'cinematic aerial shot',
+        resolution: '4k',
+        duration: -1,
+        omni_reference_task_type: 'edit',
+        output_format: 'mov',
+        return_last_frame: true,
+        priority: 3,
+        execution_expires_after: 7200,
+        tools: [{ type: 'web_search' }],
+        safety_identifier: 'user-hash-123',
+        draft_task_id: 'cgt-draft-1',
+      }),
+    })
+    assert.equal(r25.status, 200)
+    assert.equal(requests[0].path, '/v3/video/tasks')
+    assert.equal(requests[0].body.resolution, '4K')
+    assert.equal(requests[0].body.duration, -1)
+    assert.equal(requests[0].body.ratio, 'adaptive')
+    assert.equal(requests[0].body.omni_reference_task_type, 'edit')
+    assert.equal(requests[0].body.output_format, 'mov')
+    assert.equal(requests[0].body.return_last_frame, true)
+    assert.equal(requests[0].body.priority, 3)
+    assert.equal(requests[0].body.execution_expires_after, 7200)
+    assert.deepEqual(requests[0].body.tools, [{ type: 'web_search' }])
+    assert.equal(requests[0].body.safety_identifier, 'user-hash-123')
+    assert.deepEqual(requests[0].body.content.at(-1), { type: 'draft_task', draft_task: { id: 'cgt-draft-1' } })
+
+    // Seedance 2.5 draft requires 480p.
+    const badDraft25 = await fetch(`${bridge.base}/provider/fzyinghe/v1/videos`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'doubao-seedance-2.5', prompt: 'draft test', resolution: '720p', draft: true }),
+    })
+    assert.equal(badDraft25.status, 400)
+
+    // Seedance 2.6 rejects 480p and draft mode, accepts 4K.
+    const bad26Res = await fetch(`${bridge.base}/provider/fzyinghe/v1/videos`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'doubao-seedance-2.6', prompt: 'test', resolution: '480p' }),
+    })
+    assert.equal(bad26Res.status, 400)
+    const bad26Draft = await fetch(`${bridge.base}/provider/fzyinghe/v1/videos`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'doubao-seedance-2.6', prompt: 'test', resolution: '720p', draft: true }),
+    })
+    assert.equal(bad26Draft.status, 400)
+    const ok26 = await fetch(`${bridge.base}/provider/fzyinghe/v1/videos`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'doubao-seedance-2.6', prompt: 'test 2.6', resolution: '4k', duration: 20 }),
+    })
+    assert.equal(ok26.status, 200)
+    assert.equal(requests[1].body.resolution, '4K')
+
+    // Seedance 2.6 Flash rejects 4K.
+    const bad26f = await fetch(`${bridge.base}/provider/fzyinghe/v1/videos`, {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: 'doubao-seedance-2.6-flash', prompt: 'test', resolution: '4K' }),
+    })
+    assert.equal(bad26f.status, 400)
   } finally { await stopBridge(bridge); await stopMock(mock) }
 })

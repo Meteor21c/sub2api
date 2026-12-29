@@ -95,7 +95,7 @@ test('requires an encryption secret and a trusted owner identity', async t => {
   await assert.rejects(createFzyAssetQueue({ ...f.options, secret: '' }), /SIGNING_SECRET/)
   for (const owner of [undefined, '', '1', 'admin', 'user-0', 'user-1\r\nuser-2']) await assert.rejects(f.enqueue({ owner }), /trusted user/)
   await assert.rejects(f.enqueue({ requestBody: body('asset://unowned-asset') }), /HTTP\/HTTPS/)
-  await assert.rejects(f.enqueue({ requestBody: { content: Array.from({ length: 12 }, () => body().content[1]) } }), /11 media/)
+  await assert.rejects(f.enqueue({ requestBody: { content: Array.from({ length: 51 }, () => body().content[1]) } }), /50 media/)
   assert.equal(f.mock.calls.length, 0)
 })
 
