@@ -64,24 +64,25 @@ type AccountTestDebugAttempt struct {
 // endpoint.  RawResponse contains the redacted SSE events emitted by the
 // account tester, never account credentials or upstream request headers.
 type AccountTestDebugResult struct {
-	AccountID         int64                     `json:"account_id"`
-	AccountName       string                    `json:"account_name"`
-	GroupID           *int64                    `json:"group_id,omitempty"`
-	GroupName         string                    `json:"group_name,omitempty"`
-	RequestedModel    string                    `json:"requested_model,omitempty"`
-	Content           string                    `json:"content"`
-	RawResponse       string                    `json:"raw_response"`
-	Model             string                    `json:"model"`
-	Endpoint          string                    `json:"endpoint,omitempty"`
-	StatusCode        int                       `json:"status_code,omitempty"`
-	Error             string                    `json:"error,omitempty"`
-	Timing            AccountTestDebugTiming    `json:"timing"`
-	Usage             TestUsage                 `json:"usage"`
-	Billing           AccountTestDebugBilling   `json:"billing"`
-	Success           bool                      `json:"success"`
-	Attempts          []AccountTestDebugAttempt `json:"attempts,omitempty"`
-	FailoverAttempted bool                      `json:"failover_attempted"`
-	FailoverSucceeded bool                      `json:"failover_succeeded"`
+	AccountID         int64                        `json:"account_id"`
+	AccountName       string                       `json:"account_name"`
+	GroupID           *int64                       `json:"group_id,omitempty"`
+	GroupName         string                       `json:"group_name,omitempty"`
+	RequestedModel    string                       `json:"requested_model,omitempty"`
+	Content           string                       `json:"content"`
+	Images            []AvailabilityGeneratedImage `json:"images,omitempty"`
+	RawResponse       string                       `json:"raw_response"`
+	Model             string                       `json:"model"`
+	Endpoint          string                       `json:"endpoint,omitempty"`
+	StatusCode        int                          `json:"status_code,omitempty"`
+	Error             string                       `json:"error,omitempty"`
+	Timing            AccountTestDebugTiming       `json:"timing"`
+	Usage             TestUsage                    `json:"usage"`
+	Billing           AccountTestDebugBilling      `json:"billing"`
+	Success           bool                         `json:"success"`
+	Attempts          []AccountTestDebugAttempt    `json:"attempts,omitempty"`
+	FailoverAttempted bool                         `json:"failover_attempted"`
+	FailoverSucceeded bool                         `json:"failover_succeeded"`
 	upstreamTestCost  *float64
 }
 
@@ -374,6 +375,7 @@ type AccountTestCapture struct {
 	events     []TestEvent
 	eventTimes []time.Time
 	content    strings.Builder
+	images     []AvailabilityGeneratedImage
 	model      string
 	endpoint   string
 	statusCode int
@@ -496,6 +498,11 @@ func (capture *AccountTestCapture) record(event TestEvent) {
 	if event.Text != "" && event.Type == "content" {
 		_, _ = capture.content.WriteString(event.Text)
 	}
+	if event.Type == "image" && len(capture.images) < availabilityMaxGeneratedImages {
+		if img, ok := sanitizeAvailabilityGeneratedImage(event.ImageURL, event.MimeType); ok {
+			capture.images = append(capture.images, *img)
+		}
+	}
 	if event.Usage != nil {
 		capture.mergeUsage(*event.Usage)
 	}
@@ -526,6 +533,16 @@ func (capture *AccountTestCapture) Metadata() (errorMsg, endpoint string, status
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	return truncateAccountTestError(capture.errorMsg), capture.endpoint, capture.statusCode
+}
+
+// Images returns sanitized images emitted during the captured probe.
+func (capture *AccountTestCapture) Images() []AvailabilityGeneratedImage {
+	if capture == nil {
+		return nil
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	return cloneAvailabilityImages(capture.images)
 }
 
 func (s *AccountTestService) sendTestStart(c *gin.Context, model, endpoint string) {
@@ -921,6 +938,7 @@ func (s *AccountTestService) TestAccountDebug(c *gin.Context, accountID int64, m
 		AccountName:    accountName,
 		RequestedModel: requestedModel,
 		Content:        content,
+		Images:         capture.Images(),
 		RawResponse:    raw,
 		Model:          resolvedModel,
 		Endpoint:       endpoint,

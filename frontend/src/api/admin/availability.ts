@@ -13,6 +13,7 @@ import { ADMIN_UI_REQUEST_HEADER } from '../adminUIRequest'
 import { getLocale } from '@/i18n'
 
 export type UpstreamSupport = 'declared' | 'unknown' | 'unsupported'
+export type AvailabilityModality = 'text' | 'image'
 export type AvailabilityStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | string
 export type TurnStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
 export type AvailabilityEventType =
@@ -21,9 +22,16 @@ export type AvailabilityEventType =
   | 'attempt_started'
   | 'attempt_failed'
   | 'content_delta'
+  | 'image'
   | 'turn_completed'
   | 'turn_failed'
   | 'turn_cancelled'
+
+export interface AvailabilityGeneratedImage {
+  url: string
+  mime_type?: string
+  preview?: boolean
+}
 
 export interface AvailabilityAccount {
   id: number
@@ -60,6 +68,7 @@ export interface AvailabilityLastTest {
 export interface AvailabilityModel {
   id: string
   upstream_model?: string
+  modality?: AvailabilityModality
   upstream_support: UpstreamSupport
   downstream_allowed: boolean | null
   source: string
@@ -108,6 +117,7 @@ export interface AvailabilityTurn {
   prompt: string
   has_image?: boolean
   content: string
+  images?: AvailabilityGeneratedImage[]
   status: TurnStatus
   created_at: string
   completed_at: string | null
@@ -139,6 +149,7 @@ export interface AvailabilityEvent {
   at: string
   attempt?: AvailabilityAttempt
   delta?: string
+  image?: AvailabilityGeneratedImage
   turn?: AvailabilityTurn
   error?: string
 }

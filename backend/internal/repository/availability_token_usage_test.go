@@ -25,16 +25,16 @@ func TestAvailabilityUsagePersistsAndLoadsNullableTokenData(t *testing.T) {
 		if want != nil {
 			payload = string(raw)
 		}
-		mock.ExpectExec(`UPDATE availability_turns SET .*token_usage = \$10::jsonb.*WHERE owner_user_id = \$1 AND conversation_id = \$2 AND id = \$3 AND status = 'running'`).
-			WithArgs(7, 12, 42, "succeeded", "reply", "", nil, nil, nil, payload).
+		mock.ExpectExec(`UPDATE availability_turns SET .*token_usage = \$10::jsonb, output_images = \$11::jsonb.*WHERE owner_user_id = \$1 AND conversation_id = \$2 AND id = \$3 AND status = 'running'`).
+			WithArgs(7, 12, 42, "succeeded", "reply", "", nil, nil, nil, payload, nil).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 		require.NoError(t, repo.FinalizeTurn(ctx, 7, 12, 42, service.AvailabilityV2TurnUpdate{Status: "succeeded", Content: "reply", Usage: want}))
-		mock.ExpectQuery(`SELECT t.id, .*t.token_usage FROM availability_turns t .*WHERE t.owner_user_id = \$1 AND t.conversation_id = \$2 AND t.id = \$3`).
+		mock.ExpectQuery(`SELECT t.id, .*t.token_usage, t.output_images FROM availability_turns t .*WHERE t.owner_user_id = \$1 AND t.conversation_id = \$2 AND t.id = \$3`).
 			WithArgs(7, 12, 42).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "conversation_id", "prompt", "content", "status", "created_at",
-				"completed_at", "first_response_ms", "total_ms", "error_message", "input_image_digest", "token_usage",
-			}).AddRow(42, 12, "hello", "reply", "succeeded", time.Now(), nil, nil, nil, "", "", payload))
+				"completed_at", "first_response_ms", "total_ms", "error_message", "input_image_digest", "token_usage", "output_images",
+			}).AddRow(42, 12, "hello", "reply", "succeeded", time.Now(), nil, nil, nil, "", "", payload, nil))
 		mock.ExpectQuery(`FROM availability_attempts WHERE owner_user_id`).WithArgs(7, 12, 42).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		turn, err := repo.GetTurn(ctx, 7, 12, 42)

@@ -119,6 +119,7 @@ func (r *availabilityV2TestRepo) FinalizeTurn(_ context.Context, _ int64, _ int6
 	}
 	r.turn.Status = update.Status
 	r.turn.Content = update.Content
+	r.turn.Images = cloneAvailabilityImages(update.Images)
 	r.turn.Usage = update.Usage
 	r.turn.Error = update.Error
 	r.turn.CompletedAt = update.CompletedAt

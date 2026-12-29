@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ChannelTestView from '../ChannelTestView.vue'
-import { QUICK_TEST_PROMPTS } from '@/utils/availabilityQuickTests'
+import { IMAGE_QUICK_TEST_PROMPTS, QUICK_TEST_PROMPTS } from '@/utils/availabilityQuickTests'
 
 const { getAll, getCatalog, createConversation, listConversations, getConversation, streamTurn, update, setSchedulable, showError, showSuccess } = vi.hoisted(() => ({
   getAll: vi.fn(),
@@ -564,6 +564,89 @@ describe('Availability V2 administrator page', () => {
     expect(streamTurn).toHaveBeenCalledTimes(2)
     expect(streamTurn.mock.calls[0][1].image_data_url).toBe(pngDataURL)
     expect(streamTurn.mock.calls[1][1]).toEqual(streamTurn.mock.calls[0][1])
+    wrapper.unmount()
+  })
+
+  it('filters content_delta token chunks out of the live route events timeline', async () => {
+    streamTurn.mockImplementationOnce(async (id, _payload, options) => {
+      const runningTurn = makeTurn('running')
+      const completedTurn = { ...makeTurn(), content: 'Hello world from stream' }
+      options.onEvent({ type: 'turn_started', conversation_id: id, turn_id: 101, seq: 1, at: '2026-09-11T02:00:00Z', turn: runningTurn })
+      options.onEvent({ type: 'routing', conversation_id: id, turn_id: 101, seq: 2, at: '2026-09-11T02:00:00Z' })
+      options.onEvent({ type: 'attempt_started', conversation_id: id, turn_id: 101, seq: 3, at: '2026-09-11T02:00:00Z', attempt: runningTurn.attempts[1] })
+      options.onEvent({ type: 'content_delta', conversation_id: id, turn_id: 101, seq: 4, at: '2026-09-11T02:00:00Z', delta: 'Hello ' })
+      options.onEvent({ type: 'content_delta', conversation_id: id, turn_id: 101, seq: 5, at: '2026-09-11T02:00:00Z', delta: 'world ' })
+      options.onEvent({ type: 'content_delta', conversation_id: id, turn_id: 101, seq: 6, at: '2026-09-11T02:00:00Z', delta: 'from ' })
+      options.onEvent({ type: 'content_delta', conversation_id: id, turn_id: 101, seq: 7, at: '2026-09-11T02:00:00Z', delta: 'stream' })
+      options.onEvent({ type: 'turn_completed', conversation_id: id, turn_id: 101, seq: 8, at: '2026-09-11T02:00:00Z', turn: completedTurn })
+      return { receivedTerminalEvent: true, lastSeq: 8 }
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-model-gpt-test"]').trigger('click')
+    await wrapper.get('[data-testid="availability-send"]').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Hello world from stream')
+    const eventsList = wrapper.get('[data-testid="availability-events"]')
+    expect(eventsList.findAll('li')).toHaveLength(4)
+    expect(eventsList.text()).not.toContain('contentDelta')
+    expect(eventsList.text()).toContain('turnStarted')
+    expect(eventsList.text()).toContain('attemptStarted')
+    expect(eventsList.text()).toContain('turnCompleted')
+    wrapper.unmount()
+  })
+
+  it('adapts presets, disables vision upload, and renders generated images for image-generation models', async () => {
+    getCatalog.mockResolvedValue({
+      ...catalog,
+      models: [
+        ...catalog.models,
+        {
+          id: 'gpt-image-2.6-sunburst',
+          upstream_model: 'gpt-image-2.6-sunburst',
+          modality: 'image',
+          upstream_support: 'declared',
+          downstream_allowed: true,
+          source: 'account_mapping',
+          account_ids: [7],
+          mapping_effective: true,
+          last_test: null
+        }
+      ]
+    })
+    createConversation.mockResolvedValueOnce({ ...conversation, id: 120, model: 'gpt-image-2.6-sunburst' })
+    streamTurn.mockImplementationOnce(async (id, payload, options) => {
+      const turn = {
+        ...makeTurn(),
+        conversation_id: id,
+        prompt: payload.prompt,
+        content: 'Revised astronaut cat prompt',
+        images: [{ url: pngDataURL, mime_type: 'image/png' }]
+      }
+      options.onEvent({ type: 'turn_started', conversation_id: id, turn_id: turn.id, seq: 1, at: '2026-09-11T02:00:00Z' })
+      options.onEvent({ type: 'attempt_started', conversation_id: id, turn_id: turn.id, seq: 2, at: '2026-09-11T02:00:00Z', attempt: turn.attempts[1] })
+      options.onEvent({ type: 'image', conversation_id: id, turn_id: turn.id, seq: 3, at: '2026-09-11T02:00:00Z', image: { url: pngDataURL, mime_type: 'image/png' } })
+      options.onEvent({ type: 'turn_completed', conversation_id: id, turn_id: turn.id, seq: 4, at: '2026-09-11T02:00:00Z', turn })
+      return { receivedTerminalEvent: true, lastSeq: 4 }
+    })
+
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-model-gpt-image-2.6-sunburst"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="availability-image-mode-badge"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="availability-prompt"]').element as HTMLTextAreaElement).value).toBe(IMAGE_QUICK_TEST_PROMPTS.astronautCat)
+    expect(wrapper.get('[data-testid="availability-image-picker"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.get('[data-testid="availability-send"]').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="availability-generated-image"]').attributes('src')).toBe(pngDataURL)
+    expect(wrapper.get('[data-testid="availability-events"]').findAll('li')).toHaveLength(3)
+    expect(wrapper.text()).toContain('Revised astronaut cat prompt')
     wrapper.unmount()
   })
 })

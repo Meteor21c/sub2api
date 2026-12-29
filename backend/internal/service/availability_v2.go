@@ -41,6 +41,7 @@ const (
 	AvailabilityEventAttemptStarted = "attempt_started"
 	AvailabilityEventAttemptFailed  = "attempt_failed"
 	AvailabilityEventContentDelta   = "content_delta"
+	AvailabilityEventImage          = "image"
 	AvailabilityEventTurnCompleted  = "turn_completed"
 	AvailabilityEventTurnFailed     = "turn_failed"
 	AvailabilityEventTurnCancelled  = "turn_cancelled"
@@ -101,32 +102,34 @@ type AvailabilityAttempt struct {
 }
 
 type AvailabilityTurn struct {
-	ID              int64                 `json:"id"`
-	ConversationID  int64                 `json:"conversation_id"`
-	Prompt          string                `json:"prompt"`
-	HasImage        bool                  `json:"has_image,omitempty"`
-	ImageDigest     string                `json:"-"`
-	Content         string                `json:"content"`
-	Status          string                `json:"status"`
-	CreatedAt       time.Time             `json:"created_at"`
-	CompletedAt     *time.Time            `json:"completed_at"`
-	FirstResponseMs *int64                `json:"first_response_ms"`
-	TotalMs         *int64                `json:"total_ms"`
-	Attempts        []AvailabilityAttempt `json:"attempts"`
-	Usage           *TestUsage            `json:"usage,omitempty"`
-	Error           string                `json:"error,omitempty"`
+	ID              int64                        `json:"id"`
+	ConversationID  int64                        `json:"conversation_id"`
+	Prompt          string                       `json:"prompt"`
+	HasImage        bool                         `json:"has_image,omitempty"`
+	ImageDigest     string                       `json:"-"`
+	Content         string                       `json:"content"`
+	Images          []AvailabilityGeneratedImage `json:"images,omitempty"`
+	Status          string                       `json:"status"`
+	CreatedAt       time.Time                    `json:"created_at"`
+	CompletedAt     *time.Time                   `json:"completed_at"`
+	FirstResponseMs *int64                       `json:"first_response_ms"`
+	TotalMs         *int64                       `json:"total_ms"`
+	Attempts        []AvailabilityAttempt        `json:"attempts"`
+	Usage           *TestUsage                   `json:"usage,omitempty"`
+	Error           string                       `json:"error,omitempty"`
 }
 
 type AvailabilityEvent struct {
-	Type           string               `json:"type"`
-	ConversationID int64                `json:"conversation_id"`
-	TurnID         int64                `json:"turn_id"`
-	Seq            int64                `json:"seq"`
-	At             time.Time            `json:"at"`
-	Attempt        *AvailabilityAttempt `json:"attempt,omitempty"`
-	Delta          string               `json:"delta,omitempty"`
-	Turn           *AvailabilityTurn    `json:"turn,omitempty"`
-	Error          string               `json:"error,omitempty"`
+	Type           string                      `json:"type"`
+	ConversationID int64                       `json:"conversation_id"`
+	TurnID         int64                       `json:"turn_id"`
+	Seq            int64                       `json:"seq"`
+	At             time.Time                   `json:"at"`
+	Attempt        *AvailabilityAttempt        `json:"attempt,omitempty"`
+	Delta          string                      `json:"delta,omitempty"`
+	Image          *AvailabilityGeneratedImage `json:"image,omitempty"`
+	Turn           *AvailabilityTurn           `json:"turn,omitempty"`
+	Error          string                      `json:"error,omitempty"`
 }
 
 type AvailabilityAccount struct {
@@ -162,6 +165,7 @@ type AvailabilityLastTest struct {
 type AvailabilityModel struct {
 	ID                string                `json:"id"`
 	UpstreamModel     string                `json:"upstream_model,omitempty"`
+	Modality          string                `json:"modality,omitempty"`
 	UpstreamSupport   string                `json:"upstream_support"`
 	DownstreamAllowed *bool                 `json:"downstream_allowed"`
 	Source            string                `json:"source"`
@@ -206,6 +210,7 @@ type AvailabilityStreamTurnInput struct {
 type AvailabilityV2TurnUpdate struct {
 	Status          string
 	Content         string
+	Images          []AvailabilityGeneratedImage
 	Usage           *TestUsage
 	Error           string
 	CompletedAt     *time.Time
@@ -632,10 +637,15 @@ func buildAvailabilityModels(group *Group, accounts []Account, recent map[string
 		entry, ok := accum[key]
 		if !ok {
 			allowed := group.ModelAllowlist.Allows(publicModel)
+			modality := AvailabilityModalityText
+			if isAvailabilityImageGenerationModel(publicModel, upstreamModel) {
+				modality = AvailabilityModalityImage
+			}
 			entry = &modelAccum{
 				model: AvailabilityModel{
 					ID:                publicModel,
 					UpstreamModel:     strings.TrimSpace(upstreamModel),
+					Modality:          modality,
 					UpstreamSupport:   support,
 					DownstreamAllowed: boolPointer(allowed),
 					Source:            source,
@@ -647,6 +657,9 @@ func buildAvailabilityModels(group *Group, accounts []Account, recent map[string
 			}
 			accum[key] = entry
 			order = append(order, key)
+		}
+		if entry.model.Modality != AvailabilityModalityImage && isAvailabilityImageGenerationModel(publicModel, upstreamModel) {
+			entry.model.Modality = AvailabilityModalityImage
 		}
 		if entry.model.UpstreamModel == "" && strings.TrimSpace(upstreamModel) != "" {
 			entry.model.UpstreamModel = strings.TrimSpace(upstreamModel)
@@ -1075,8 +1088,9 @@ func (s *AvailabilityV2Service) emitAvailabilityEvent(run *availabilityRun, owne
 	run.nextSeq++
 	event.Seq = run.nextSeq
 	run.mu.Unlock()
+	storedEvent := compactAvailabilityEventForStorage(event)
 	persistCtx, persistCancel := availabilityPersistenceContext()
-	err := s.repo.AppendEvent(persistCtx, ownerUserID, event)
+	err := s.repo.AppendEvent(persistCtx, ownerUserID, storedEvent)
 	persistCancel()
 	if err != nil {
 		return err
@@ -1107,6 +1121,7 @@ type availabilityAttemptTracker struct {
 	initialAttemptCount    int
 	current                *AvailabilityAttempt
 	content                strings.Builder
+	images                 []AvailabilityGeneratedImage
 	usage                  *TestUsage
 	firstResponseAt        time.Time
 	attemptFirstResponseAt time.Time
@@ -1167,6 +1182,8 @@ func (t *availabilityAttemptTracker) observe(event TestEvent) {
 		t.observeStart(event)
 	case "content":
 		t.observeContent(event)
+	case "image":
+		t.observeImage(event)
 	case "error":
 		t.observeFailure(event)
 	case "test_complete":
@@ -1257,6 +1274,32 @@ func (t *availabilityAttemptTracker) observeContent(event TestEvent) {
 	}
 }
 
+func (t *availabilityAttemptTracker) observeImage(event TestEvent) {
+	img, ok := sanitizeAvailabilityGeneratedImage(event.ImageURL, event.MimeType)
+	if !ok {
+		return
+	}
+	now := time.Now().UTC()
+	if t.firstResponseAt.IsZero() {
+		t.firstResponseAt = now
+	}
+	if t.attemptFirstResponseAt.IsZero() {
+		t.attemptFirstResponseAt = now
+	}
+	if t.current != nil && t.current.FirstResponseMs == nil {
+		ms := nonNegativeDurationMs(t.attemptFirstResponseAt.Sub(t.current.StartedAt))
+		t.current.FirstResponseMs = &ms
+		t.updateCurrent()
+	}
+	if len(t.images) < availabilityMaxGeneratedImages {
+		t.images = append(t.images, *img)
+	}
+	imgCopy := *img
+	if err := t.service.emitAvailabilityEvent(t.run, t.ownerUserID, AvailabilityEvent{Type: AvailabilityEventImage, Image: &imgCopy}); err != nil && t.emitErr == nil {
+		t.emitErr = err
+	}
+}
+
 func (t *availabilityAttemptTracker) observeFailure(event TestEvent) {
 	message := truncateAccountTestError(event.Error)
 	t.completeCurrent(AvailabilityAttemptFailed, message, event.StatusCode)
@@ -1343,6 +1386,9 @@ func (t *availabilityAttemptTracker) applyResult(result *AccountTestDebugResult)
 	}
 	if t.content.Len() == 0 && result.Content != "" {
 		_, _ = t.content.WriteString(result.Content)
+	}
+	if len(t.images) == 0 && len(result.Images) > 0 {
+		t.images = cloneAvailabilityImages(result.Images)
 	}
 	if len(t.attempts) == t.initialAttemptCount && len(result.Attempts) > 0 {
 		// A failure can happen before the tester emits test_start (for example,
@@ -1484,27 +1530,34 @@ func (s *AvailabilityV2Service) runAvailabilityTurn(run *availabilityRun, ownerU
 		}
 	}
 
-	history, err := s.repo.ListSuccessfulTurns(run.workCtx, ownerUserID, conversation.ID, turn.ID)
-	if err != nil {
-		status := AvailabilityTurnFailed
-		message := "failed to load conversation context: " + err.Error()
-		if run.workCtx.Err() != nil {
-			status = AvailabilityTurnCancelled
-			message = "availability test cancelled"
+	prompt := strings.TrimSpace(turn.Prompt)
+	if !isAvailabilityImageGenerationModel(conversation.Model) {
+		history, err := s.repo.ListSuccessfulTurns(run.workCtx, ownerUserID, conversation.ID, turn.ID)
+		if err != nil {
+			status := AvailabilityTurnFailed
+			message := "failed to load conversation context: " + err.Error()
+			if run.workCtx.Err() != nil {
+				status = AvailabilityTurnCancelled
+				message = "availability test cancelled"
+			}
+			s.finalizeAvailabilityTurn(run, ownerUserID, conversation, turn, tracker, status, message)
+			return
 		}
-		s.finalizeAvailabilityTurn(run, ownerUserID, conversation, turn, tracker, status, message)
-		return
+		prompt = buildAvailabilityPrompt(history, turn.Prompt)
 	}
-	prompt := buildAvailabilityPrompt(history, turn.Prompt)
 	result, probeErr := s.executeAvailabilityProbe(run, conversation, tracker, prompt, img)
 	tracker.applyResult(result)
-	if result != nil && result.Success && result.Content != "" && len(tracker.attempts) > 1 {
-		// Group failover can emit deltas from a failed first attempt before the
-		// final account succeeds.  Keep those deltas in the event log for
-		// observability, but make the durable answer (and future context) the
-		// final successful probe response rather than a concatenated half-answer.
-		tracker.content.Reset()
-		_, _ = tracker.content.WriteString(result.Content)
+	if result != nil && result.Success && len(tracker.attempts) > 1 {
+		// Group failover can emit deltas/images from a failed first attempt
+		// before the final account succeeds. Make the durable answer the final
+		// successful probe response rather than a concatenated half-answer.
+		if result.Content != "" {
+			tracker.content.Reset()
+			_, _ = tracker.content.WriteString(result.Content)
+		}
+		if len(result.Images) > 0 {
+			tracker.images = cloneAvailabilityImages(result.Images)
+		}
 	}
 
 	status := AvailabilityTurnSucceeded
@@ -1653,6 +1706,9 @@ func (s *AvailabilityV2Service) finalizeAvailabilityTurn(run *availabilityRun, o
 	}
 	if tracker != nil && status != AvailabilityTurnCancelled {
 		update.Usage = tracker.usage
+		if len(tracker.images) > 0 {
+			update.Images = buildPersistableAvailabilityImages(tracker.images)
+		}
 	}
 	finalizeErr := s.repo.FinalizeTurn(persistCtx, ownerUserID, conversation.ID, turn.ID, update)
 	if finalizeErr != nil {
@@ -1682,6 +1738,11 @@ func (s *AvailabilityV2Service) finalizeAvailabilityTurn(run *availabilityRun, o
 		if tracker != nil {
 			finalTurn.Attempts = cloneAvailabilityAttempts(tracker.attempts)
 		}
+	}
+	if tracker != nil && len(tracker.images) > 0 && status != AvailabilityTurnCancelled {
+		// Deliver full-resolution generated images on the live terminal event;
+		// emitAvailabilityEvent compacts them before writing availability_events.
+		finalTurn.Images = cloneAvailabilityImages(tracker.images)
 	}
 	if finalTurn.Status != AvailabilityTurnSucceeded && finalTurn.Status != AvailabilityTurnFailed && finalTurn.Status != AvailabilityTurnCancelled {
 		finalTurn.Status = status
@@ -1917,6 +1978,7 @@ func cloneAvailabilityTurn(input *AvailabilityTurn) *AvailabilityTurn {
 		usage := *input.Usage
 		output.Usage = &usage
 	}
+	output.Images = cloneAvailabilityImages(input.Images)
 	if input.CompletedAt != nil {
 		value := *input.CompletedAt
 		output.CompletedAt = &value

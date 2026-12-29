@@ -1,11 +1,18 @@
 import DOMPurify from 'dompurify'
 
 export type QuickTestPresetId = 'hello' | 'pelican' | 'candy'
+export type ImageQuickTestPresetId = 'astronautCat' | 'minimalIcon' | 'alpineLandscape'
 
 export const QUICK_TEST_PROMPTS: Record<QuickTestPresetId, string> = {
   hello: 'Hello',
   pelican: '只返回一个完整 SVG：绘制一只鹈鹕骑自行车环游地球的精美 2D 无缝循环动画。使用横向 viewBox，完整显示鹈鹕长嘴、喉囊、身体和整辆车；车架连接清晰，双脚踩踏板、车轮转动，分层景物移动形成骑行感。画面明亮，主体突出。可用内联 CSS 或 SMIL；不要 Markdown、HTML、JavaScript、外部图片、字体或其他外部资源。',
   candy: '黑袋中有三种口味、两种可凭手感区分的形状的糖果，但不能凭手感区分口味。数量如下：圆形：苹果 7、桃子 9、西瓜 8；五角星形：苹果 7、桃子 6、西瓜 4。活动前可以预定各取多少颗圆形和五角星形。最少共取多少颗，才能保证同时拥有“圆形苹果 + 五角星桃子”或“圆形桃子 + 五角星苹果”？给出简短解法，并在最后单独一行输出 FINAL_ANSWER: 整数。'
+}
+
+export const IMAGE_QUICK_TEST_PROMPTS: Record<ImageQuickTestPresetId, string> = {
+  astronautCat: 'Generate a cute orange cat astronaut sticker on a clean pastel background.',
+  minimalIcon: 'A minimal flat vector-style app icon of a glowing shooting star on a deep navy background, clean geometry, centered.',
+  alpineLandscape: 'A serene alpine lake at sunrise with golden mist over calm water and snow-capped peaks, natural light, high detail.'
 }
 
 export const CANDY_EXPECTED_ANSWER = 21
@@ -14,6 +21,35 @@ export function getQuickTestPreset(prompt: string): QuickTestPresetId | null {
   const trimmed = prompt.trim()
   return (Object.keys(QUICK_TEST_PROMPTS) as QuickTestPresetId[])
     .find(preset => QUICK_TEST_PROMPTS[preset] === trimmed) ?? null
+}
+
+export function getImageQuickTestPreset(prompt: string): ImageQuickTestPresetId | null {
+  const trimmed = prompt.trim()
+  return (Object.keys(IMAGE_QUICK_TEST_PROMPTS) as ImageQuickTestPresetId[])
+    .find(preset => IMAGE_QUICK_TEST_PROMPTS[preset] === trimmed) ?? null
+}
+
+export function isImageGenerationModelName(modelId: string, upstreamModel?: string): boolean {
+  for (const raw of [modelId, upstreamModel ?? '']) {
+    const model = raw.trim().toLowerCase().replace(/^models\//, '')
+    if (!model) continue
+    if (
+      model.startsWith('gpt-image-') ||
+      model.startsWith('dall-e-') ||
+      model === 'grok-imagine' ||
+      model === 'grok-imagine-edit' ||
+      model.startsWith('grok-imagine-image') ||
+      model === 'nano-banana' ||
+      model.startsWith('nano-banana-') ||
+      model === 'gemini-nano-banana' ||
+      model.startsWith('gemini-nano-banana-') ||
+      model.startsWith('imagen-') ||
+      (model.startsWith('gemini-') && (model.endsWith('-image') || model.includes('-image-')))
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 function unwrapAnswerLine(line: string): string {

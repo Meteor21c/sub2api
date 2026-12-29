@@ -2616,7 +2616,7 @@ func (s *AccountTestService) testGeminiAccountConnection(c *gin.Context, account
 
 	// Create test payload (Gemini format)
 	img := accountTestVisionImageFrom(c)
-	if img != nil && isImageGenerationModel(testModelID) {
+	if img != nil && isGeminiAccountTestImageModel(testModelID) {
 		return s.sendErrorAndEnd(c, accountTestVisionUnsupported)
 	}
 	payload := createGeminiTestPayload(testModelID, prompt, img)
@@ -2851,7 +2851,7 @@ func (s *AccountTestService) buildCodeAssistRequest(ctx context.Context, accessT
 // createGeminiTestPayload creates a minimal test payload for Gemini API.
 // Image models use the image-generation path so the frontend can preview the returned image.
 func createGeminiTestPayload(modelID string, prompt string, img *accountTestVisionImage) []byte {
-	if isImageGenerationModel(modelID) {
+	if isGeminiAccountTestImageModel(modelID) {
 		imagePrompt := strings.TrimSpace(prompt)
 		if imagePrompt == "" {
 			imagePrompt = defaultGeminiImageTestPrompt
@@ -2903,34 +2903,16 @@ func createGeminiTestPayload(modelID string, prompt string, img *accountTestVisi
 	return bytes
 }
 
-// processGeminiStream processes SSE stream from Gemini API
+// processGeminiStream processes SSE stream (or plain JSON fallback) from Gemini API
 func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader) error {
 	reader := bufio.NewReader(body)
+	var plainJSON strings.Builder
+	sawSSE := false
 
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if err == io.EOF {
-				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-				return nil
-			}
-			return s.sendErrorAndEnd(c, fmt.Sprintf("Stream read error: %s", err.Error()))
-		}
-
-		line = strings.TrimSpace(line)
-		if line == "" || !strings.HasPrefix(line, "data: ") {
-			continue
-		}
-
-		jsonStr := strings.TrimPrefix(line, "data: ")
-		if jsonStr == "[DONE]" {
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
-		}
-
+	processChunk := func(jsonStr string) (done bool, err error) {
 		var data map[string]any
 		if err := json.Unmarshal([]byte(jsonStr), &data); err != nil {
-			continue
+			return false, nil
 		}
 		if usage := extractTestUsage(data); usage != nil {
 			s.sendEvent(c, TestEvent{Type: "usage", Usage: usage})
@@ -2952,13 +2934,20 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 								if text, ok := partMap["text"].(string); ok && text != "" {
 									s.sendEvent(c, TestEvent{Type: "content", Text: text})
 								}
-								if inlineData, ok := partMap["inlineData"].(map[string]any); ok {
+								inlineData, ok := partMap["inlineData"].(map[string]any)
+								if !ok {
+									inlineData, ok = partMap["inline_data"].(map[string]any)
+								}
+								if ok {
 									mimeType, _ := inlineData["mimeType"].(string)
-									data, _ := inlineData["data"].(string)
-									if strings.HasPrefix(strings.ToLower(mimeType), "image/") && data != "" {
+									if mimeType == "" {
+										mimeType, _ = inlineData["mime_type"].(string)
+									}
+									rawData, _ := inlineData["data"].(string)
+									if strings.HasPrefix(strings.ToLower(mimeType), "image/") && rawData != "" {
 										s.sendEvent(c, TestEvent{
 											Type:     "image",
-											ImageURL: fmt.Sprintf("data:%s;base64,%s", mimeType, data),
+											ImageURL: fmt.Sprintf("data:%s;base64,%s", mimeType, rawData),
 											MimeType: mimeType,
 										})
 									}
@@ -2971,7 +2960,7 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 				// Check for completion after extracting content
 				if finishReason, ok := candidate["finishReason"].(string); ok && finishReason != "" {
 					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					return true, nil
 				}
 			}
 		}
@@ -2982,7 +2971,50 @@ func (s *AccountTestService) processGeminiStream(c *gin.Context, body io.Reader)
 			if msg, ok := errData["message"].(string); ok {
 				errorMsg = msg
 			}
-			return s.sendErrorAndEnd(c, errorMsg)
+			return true, s.sendErrorAndEnd(c, errorMsg)
+		}
+		return false, nil
+	}
+
+	for {
+		line, err := reader.ReadString('\n')
+		if line != "" {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "data:") {
+				sawSSE = true
+				jsonStr := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+				if jsonStr == "[DONE]" {
+					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+					return nil
+				}
+				if done, chunkErr := processChunk(jsonStr); done || chunkErr != nil {
+					return chunkErr
+				}
+			} else if !sawSSE && trimmed != "" {
+				plainJSON.WriteString(trimmed)
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				if !sawSSE && plainJSON.Len() > 0 {
+					raw := strings.TrimSpace(plainJSON.String())
+					if strings.HasPrefix(raw, "[") {
+						var chunks []json.RawMessage
+						if json.Unmarshal([]byte(raw), &chunks) == nil {
+							for _, chunk := range chunks {
+								if done, chunkErr := processChunk(string(chunk)); done || chunkErr != nil {
+									return chunkErr
+								}
+							}
+						}
+					} else if done, chunkErr := processChunk(raw); done || chunkErr != nil {
+						return chunkErr
+					}
+				}
+				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+				return nil
+			}
+			return s.sendErrorAndEnd(c, fmt.Sprintf("Stream read error: %s", err.Error()))
 		}
 	}
 }
@@ -3351,11 +3383,22 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 		return s.sendErrorAndEnd(c, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
-	// Parse {"data": [{"b64_json": "...", "revised_prompt": "..."}]}
+	// Parse {"data": [{"b64_json": "...", "url": "...", "revised_prompt": "..."}], "output_format": "...", "usage": {...}}
+	var rawBody map[string]any
+	if json.Unmarshal(body, &rawBody) == nil {
+		if usage := extractTestUsage(rawBody); usage != nil {
+			s.sendEvent(c, TestEvent{Type: "usage", Usage: usage})
+		}
+	}
+
 	var result struct {
-		Data []struct {
+		OutputFormat string `json:"output_format"`
+		Data         []struct {
 			B64JSON       string `json:"b64_json"`
+			URL           string `json:"url"`
 			RevisedPrompt string `json:"revised_prompt"`
+			MimeType      string `json:"mime_type"`
+			OutputFormat  string `json:"output_format"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil {
@@ -3366,17 +3409,36 @@ func (s *AccountTestService) testOpenAIImageAPIKey(c *gin.Context, ctx context.C
 		return s.sendErrorAndEnd(c, "No images returned from API")
 	}
 
+	emittedImages := 0
 	for _, item := range result.Data {
 		if item.RevisedPrompt != "" {
 			s.sendEvent(c, TestEvent{Type: "content", Text: item.RevisedPrompt})
 		}
-		if item.B64JSON != "" {
+		formatHint := item.OutputFormat
+		if formatHint == "" {
+			formatHint = result.OutputFormat
+		}
+		switch {
+		case strings.TrimSpace(item.B64JSON) != "":
+			mimeType := detectImageMimeType(item.MimeType, formatHint, item.B64JSON)
 			s.sendEvent(c, TestEvent{
 				Type:     "image",
-				ImageURL: "data:image/png;base64," + item.B64JSON,
-				MimeType: "image/png",
+				ImageURL: "data:" + mimeType + ";base64," + strings.TrimSpace(item.B64JSON),
+				MimeType: mimeType,
 			})
+			emittedImages++
+		case strings.TrimSpace(item.URL) != "":
+			mimeType := normalizeAllowedImageMime(item.MimeType)
+			s.sendEvent(c, TestEvent{
+				Type:     "image",
+				ImageURL: strings.TrimSpace(item.URL),
+				MimeType: mimeType,
+			})
+			emittedImages++
 		}
+	}
+	if emittedImages == 0 {
+		return s.sendErrorAndEnd(c, "No image data returned from API")
 	}
 
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})

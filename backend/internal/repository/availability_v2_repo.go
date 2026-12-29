@@ -153,7 +153,7 @@ func (r *availabilityV2Repository) CreateTurn(ctx context.Context, ownerUserID, 
 		)
 		ON CONFLICT (conversation_id, client_request_id) DO NOTHING
 		RETURNING id, conversation_id, prompt, content, status, created_at,
-		          completed_at, first_response_ms, total_ms, error_message, input_image_digest, token_usage
+		          completed_at, first_response_ms, total_ms, error_message, input_image_digest, token_usage, output_images
 	`, ownerUserID, conversationID, prompt, clientRequestID, imageDigest)
 	turn, err := scanAvailabilityTurn(row)
 	if err == nil {
@@ -213,7 +213,7 @@ func (r *availabilityV2Repository) GetTurnByClientRequestID(ctx context.Context,
 const availabilityTurnQuery = `
 	SELECT t.id, t.conversation_id, t.prompt, t.content, t.status,
 	       t.created_at, t.completed_at, t.first_response_ms, t.total_ms,
-	       t.error_message, t.input_image_digest, t.token_usage
+	       t.error_message, t.input_image_digest, t.token_usage, t.output_images
 	FROM availability_turns t
 	JOIN availability_conversations c
 	  ON c.id = t.conversation_id AND c.owner_user_id = t.owner_user_id
@@ -345,6 +345,14 @@ func (r *availabilityV2Repository) FinalizeTurn(ctx context.Context, ownerUserID
 		}
 		usage = string(raw)
 	}
+	var outputImages any
+	if len(update.Images) > 0 {
+		raw, err := json.Marshal(update.Images)
+		if err != nil {
+			return fmt.Errorf("encode availability output images: %w", err)
+		}
+		outputImages = string(raw)
+	}
 	result, err := r.db.ExecContext(ctx, `
 		UPDATE availability_turns
 		SET status = $4,
@@ -354,10 +362,11 @@ func (r *availabilityV2Repository) FinalizeTurn(ctx context.Context, ownerUserID
 		    first_response_ms = $8,
 		    total_ms = $9,
 		    token_usage = $10::jsonb,
+		    output_images = $11::jsonb,
 		    updated_at = NOW()
 		WHERE owner_user_id = $1 AND conversation_id = $2 AND id = $3
 		  AND status = 'running'
-	`, ownerUserID, conversationID, turnID, update.Status, update.Content, update.Error, completedAt, firstResponseMs, totalMs, usage)
+	`, ownerUserID, conversationID, turnID, update.Status, update.Content, update.Error, completedAt, firstResponseMs, totalMs, usage, outputImages)
 	if err != nil {
 		return err
 	}
@@ -702,15 +711,29 @@ func decodeAvailabilityUsage(raw []byte, dest **service.TestUsage) error {
 	return nil
 }
 
+func decodeAvailabilityOutputImages(raw []byte, dest *[]service.AvailabilityGeneratedImage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dest); err != nil {
+		return fmt.Errorf("decode availability output images: %w", err)
+	}
+	return nil
+}
+
 func scanAvailabilityTurn(scanner availabilityScanner) (*service.AvailabilityTurn, error) {
 	var turn service.AvailabilityTurn
 	var completedAt sql.NullTime
 	var firstResponseMs, totalMs sql.NullInt64
 	var rawUsage []byte
-	if err := scanner.Scan(&turn.ID, &turn.ConversationID, &turn.Prompt, &turn.Content, &turn.Status, &turn.CreatedAt, &completedAt, &firstResponseMs, &totalMs, &turn.Error, &turn.ImageDigest, &rawUsage); err != nil {
+	var rawImages []byte
+	if err := scanner.Scan(&turn.ID, &turn.ConversationID, &turn.Prompt, &turn.Content, &turn.Status, &turn.CreatedAt, &completedAt, &firstResponseMs, &totalMs, &turn.Error, &turn.ImageDigest, &rawUsage, &rawImages); err != nil {
 		return nil, err
 	}
 	if err := decodeAvailabilityUsage(rawUsage, &turn.Usage); err != nil {
+		return nil, err
+	}
+	if err := decodeAvailabilityOutputImages(rawImages, &turn.Images); err != nil {
 		return nil, err
 	}
 	turn.HasImage = turn.ImageDigest != ""
