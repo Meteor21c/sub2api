@@ -819,7 +819,8 @@ func (capture *AccountTestCapture) Result(prompt string) (content, raw string, m
 	if !capture.usageSeen {
 		usage.UsageSource = "estimated"
 	}
-	if usage.PromptTokens == 0 && !(usage.separateCacheInput && (usage.CachedTokens > 0 || usage.CacheCreationTokens > 0)) {
+	hasCachedInput := usage.separateCacheInput && (usage.CachedTokens > 0 || usage.CacheCreationTokens > 0)
+	if usage.PromptTokens == 0 && !hasCachedInput {
 		usage.PromptTokens = estimateTestTokens(prompt)
 		if capture.usageSeen {
 			usage.UsageSource = "mixed"
