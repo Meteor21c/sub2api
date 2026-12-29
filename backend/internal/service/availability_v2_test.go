@@ -119,6 +119,7 @@ func (r *availabilityV2TestRepo) FinalizeTurn(_ context.Context, _ int64, _ int6
 	}
 	r.turn.Status = update.Status
 	r.turn.Content = update.Content
+	r.turn.Usage = update.Usage
 	r.turn.Error = update.Error
 	r.turn.CompletedAt = update.CompletedAt
 	r.turn.FirstResponseMs = update.FirstResponseMs
@@ -224,6 +225,109 @@ func TestSortAvailabilityAccountRowsMatchesSchedulerPriorityLoadAndLRU(t *testin
 		if rows[i].ID != id {
 			t.Fatalf("row[%d].ID = %d, want %d", i, rows[i].ID, id)
 		}
+	}
+}
+
+func TestAvailabilityTokenUsageSurvivesHistoryAndReplay(t *testing.T) {
+	want := TestUsage{PromptTokens: 1568, CompletionTokens: 15570, TotalTokens: 17138, CachedTokens: 1024, ReasoningTokens: 112, UsageSource: "upstream"}
+	repo := &availabilityV2TestRepo{
+		conversation:      &AvailabilityConversation{ID: 12, GroupID: 2, Model: "sample"},
+		conversationOwner: 7,
+		turn:              &AvailabilityTurn{ID: 9, ConversationID: 12, Status: AvailabilityTurnRunning, CreatedAt: time.Now()},
+	}
+	svc := &AvailabilityV2Service{repo: repo}
+	run := &availabilityRun{conversationID: 12, turnID: 9}
+	tracker := &availabilityAttemptTracker{service: svc, run: run, ownerUserID: 7, conversationID: 12, turn: repo.turn}
+	tracker.applyResult(&AccountTestDebugResult{Success: true, Content: "hello", Usage: want})
+	svc.finalizeAvailabilityTurn(run, 7, repo.conversation, repo.turn, tracker, AvailabilityTurnSucceeded, "")
+	history, err := svc.GetConversation(context.Background(), 7, 12, 1, 50)
+	if err != nil || len(history.Turns) != 1 || history.Turns[0].Usage == nil || *history.Turns[0].Usage != want {
+		t.Fatalf("unexpected usage in restored conversation: %+v, %v", history, err)
+	}
+	history.Turns[0].Usage.TotalTokens = 0
+	var replayed int
+	err = svc.replayTurn(context.Background(), 7, 12, 9, func(event AvailabilityEvent) error {
+		if event.Type == AvailabilityEventTurnCompleted {
+			replayed++
+			if event.Turn == nil || event.Turn.Usage == nil || *event.Turn.Usage != want {
+				t.Fatalf("unexpected terminal usage: %+v", event.Turn)
+			}
+		}
+		return nil
+	})
+	if err != nil || replayed != 1 {
+		t.Fatalf("replayed %d terminal events: %v", replayed, err)
+	}
+}
+
+func TestAvailabilityUsageFromProviderStreams(t *testing.T) {
+	tester := &AccountTestService{}
+	for _, tc := range []struct {
+		name      string
+		stream    string
+		want      TestUsage
+		rawPrompt int
+	}{
+		{"responses", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"reply\"}\n" +
+			"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"input_tokens_details\":{\"cached_tokens\":80},\"output_tokens_details\":{\"reasoning_tokens\":12}}}}\n",
+			TestUsage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CachedTokens: 80, ReasoningTokens: 12, UsageSource: "upstream"}, 100},
+		{"messages", "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":15,\"cache_read_input_tokens\":80,\"cache_creation_input_tokens\":5,\"output_tokens\":1}}}\n" +
+			"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":20}}\n" +
+			"data: {\"type\":\"message_stop\"}\n",
+			TestUsage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CachedTokens: 80, CacheCreationTokens: 5, UsageSource: "upstream"}, 15},
+		{"cached only", "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":0,\"cache_read_input_tokens\":80,\"output_tokens\":0}}}\n" +
+			"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":20}}\n" +
+			"data: {\"type\":\"message_stop\"}\n",
+			TestUsage{PromptTokens: 80, CompletionTokens: 20, TotalTokens: 100, CachedTokens: 80, UsageSource: "upstream"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			capture := NewAccountTestCapture()
+			setAccountTestCapture(c, capture)
+			process := tester.processClaudeStream
+			if tc.name == "responses" {
+				process = tester.processOpenAIStream
+			}
+			if err := process(c, strings.NewReader(tc.stream)); err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, _, usage := capture.Result("Hello")
+			result := &AccountTestDebugResult{Success: true, Usage: usage}
+			tracker := &availabilityAttemptTracker{}
+			tracker.applyResult(result)
+			if tracker.usage == nil || *tracker.usage != tc.want || result.Usage.PromptTokens != tc.rawPrompt {
+				t.Fatalf("availability usage: %+v, raw: %+v", tracker.usage, result.Usage)
+			}
+		})
+	}
+}
+
+func TestAvailabilityUsageSourceAndPartialStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		success   bool
+		usage     TestUsage
+		wantTotal int
+	}{
+		{"no data", true, TestUsage{}, 0},
+		{"failed without provider data", false, TestUsage{PromptTokens: 10, UsageSource: "estimated"}, 0},
+		{"failed with reported data", false, TestUsage{PromptTokens: 10, TotalTokens: 10, UsageSource: "upstream"}, 10},
+		{"estimated", true, TestUsage{PromptTokens: 2, CompletionTokens: 6, UsageSource: "estimated"}, 8},
+		{"partial estimate", true, TestUsage{PromptTokens: 2, CompletionTokens: 6, TotalTokens: 2, UsageSource: "mixed"}, 8},
+		{"last snapshot output only", true, TestUsage{PromptTokens: 500, CompletionTokens: 120, TotalTokens: 120, UsageSource: "upstream"}, 620},
+		{"total includes additional tokens", true, TestUsage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 160, ReasoningTokens: 40, UsageSource: "upstream"}, 160},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tracker := &availabilityAttemptTracker{}
+			tracker.applyResult(&AccountTestDebugResult{Success: tc.success, Usage: tc.usage})
+			if tc.wantTotal == 0 {
+				if tracker.usage != nil {
+					t.Fatalf("unexpected usage: %+v", tracker.usage)
+				}
+			} else if tracker.usage == nil || tracker.usage.TotalTokens != tc.wantTotal || tracker.usage.UsageSource != tc.usage.UsageSource {
+				t.Fatalf("unexpected usage: %+v", tracker.usage)
+			}
+		})
 	}
 }
 

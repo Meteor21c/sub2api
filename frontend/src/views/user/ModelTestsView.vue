@@ -139,12 +139,32 @@
             <div class="flex flex-wrap gap-2"><button class="btn btn-primary btn-sm" :disabled="planBusy || actionBusy || planHasActiveJob(plan.id)" :data-testid="`run-plan-${plan.id}`" @click="runTarget = { type: 'plan', plan }">{{ t('modelTests.runNow') }}</button><button class="btn btn-secondary btn-sm" :disabled="planBusy" @click="togglePlan(plan)">{{ plan.enabled ? t('modelTests.disable') : t('modelTests.enable') }}</button><button class="btn btn-secondary btn-sm" :disabled="planBusy" @click="editPlan(plan)">{{ t('modelTests.edit') }}</button><button class="btn btn-secondary btn-sm text-red-600" :disabled="planBusy" @click="deleteTarget = plan">{{ t('modelTests.remove') }}</button></div>
           </div>
           <section class="space-y-4" data-testid="admin-test-records">
-            <div><h2 class="text-lg font-semibold">{{ t('modelTests.records') }}</h2><p class="mt-1 text-xs text-gray-500">{{ t('modelTests.recordsHint') }}</p></div>
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div><h2 class="text-lg font-semibold">{{ t('modelTests.records') }}</h2><p class="mt-1 text-xs text-gray-500">{{ t('modelTests.recordsHint') }}</p></div>
+              <label v-if="adminJobs.length || onlyTokenAlerts" class="inline-flex cursor-pointer items-center gap-2 text-sm">
+                <input v-model="onlyTokenAlerts" type="checkbox" class="h-4 w-4 rounded accent-primary-600" data-testid="only-token-alerts" />
+                {{ t('modelTests.onlyTokenAlerts', { count: tokenAlerts.size }) }}
+              </label>
+            </div>
             <div v-if="!adminJobs.length" class="card p-10 text-center text-sm text-gray-500">{{ t('modelTests.noRecords') }}</div>
+            <div v-else-if="!adminRecords.length" class="card p-10 text-center text-sm text-gray-500">{{ t('modelTests.noTokenAlerts') }}</div>
             <div v-else class="card divide-y divide-gray-100 overflow-hidden dark:divide-dark-700">
-              <div v-for="job in adminJobs" :key="job.id" class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:items-center" :data-testid="`admin-job-${job.id}`">
+              <div v-for="{ job, alert } in adminRecords" :key="job.id" class="grid gap-4 p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] lg:items-center" :data-testid="`admin-job-${job.id}`">
                 <div class="min-w-0"><p class="font-medium">{{ job.label }} <span class="ml-2 text-xs font-normal text-gray-400">{{ kindLabel(job.test_kind) }}</span></p><p class="mt-1 break-all font-mono text-xs text-gray-500">{{ job.model }}</p><p class="mt-2 text-xs text-gray-400">{{ date(job.created_at) }} · {{ duration(job.total_ms) }}</p></div>
-                <div class="min-w-0 space-y-2"><span class="inline-flex rounded-full px-2.5 py-1 text-xs font-medium" :class="statusClass(job)">{{ statusLabel(job) }}</span><p class="break-words text-sm"><span class="mr-2 text-xs text-gray-400">{{ t('modelTests.upstream') }}</span>{{ upstreamLabel(job) }}</p></div>
+                <div class="min-w-0 space-y-1.5">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="inline-flex rounded-full px-2.5 py-1 text-xs font-medium" :class="statusClass(job)">{{ statusLabel(job) }}</span>
+                    <span v-if="alert" class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 dark:bg-amber-400/15 dark:text-amber-200"
+                      :title="alertDetail(job, alert)" :data-testid="`token-alert-${job.id}`">
+                      <Icon name="exclamationTriangle" size="xs" class="shrink-0" aria-hidden="true" />
+                      {{ t('modelTests.tokenAlert') }} · {{ alert.ratio.toFixed(2) }}×
+                    </span>
+                  </div>
+                  <p class="break-words text-sm"><span class="mr-2 text-xs text-gray-400">{{ t('modelTests.upstream') }}</span>{{ upstreamLabel(job) }}</p>
+                  <p v-if="job.input_tokens || job.output_tokens" class="text-xs tabular-nums text-gray-500 dark:text-dark-300">
+                    {{ t('modelTests.tokenUsage', { input: job.input_tokens.toLocaleString(), output: job.output_tokens.toLocaleString() }) }}
+                  </p>
+                </div>
                 <div class="flex flex-wrap gap-2"><button class="btn btn-secondary btn-sm" :data-testid="`view-admin-job-${job.id}`" @click="showResult(job, false, true)">{{ t('modelTests.view') }}</button><button class="btn btn-secondary btn-sm" :disabled="actionBusy || isActiveJob(job)" :data-testid="`retry-job-${job.id}`" @click="runTarget = { type: 'job', job }">{{ t('modelTests.retry') }}</button><button class="btn btn-secondary btn-sm text-red-600" :disabled="actionBusy || job.status === 'running'" :title="job.status === 'running' ? t('modelTests.activeDeleteHint') : undefined" :data-testid="`delete-job-${job.id}`" @click="deleteJobTarget = job">{{ t('modelTests.deleteResult') }}</button></div>
               </div>
             </div>
@@ -159,6 +179,10 @@
         <div class="flex flex-wrap items-center justify-between gap-3"><div><p class="font-semibold">{{ selected.label }} · {{ kindLabel(selected.test_kind) }}</p><p class="mt-1 break-all font-mono text-xs text-gray-500">{{ selected.model }}</p></div><span class="rounded-full px-3 py-1.5 text-xs" :class="statusClass(selected)">{{ statusLabel(selected) }}</span></div>
         <dl class="grid grid-cols-2 gap-4 rounded-xl bg-gray-50 p-4 text-sm dark:bg-dark-800"><div><dt class="text-xs text-gray-400">{{ t('modelTests.created') }}</dt><dd class="mt-1">{{ date(selected.created_at) }}</dd></div><div><dt class="text-xs text-gray-400">{{ t('modelTests.expires') }}</dt><dd class="mt-1">{{ date(selected.expires_at) }}</dd></div><div><dt class="text-xs text-gray-400">{{ t('modelTests.time') }}</dt><dd class="mt-1">{{ duration(selected.total_ms) }}</dd></div><div v-if="selected.input_tokens || selected.output_tokens"><dt class="text-xs text-gray-400">{{ t('modelTests.tokens') }}</dt><dd class="mt-1">{{ selected.input_tokens.toLocaleString() }} → {{ selected.output_tokens.toLocaleString() }}</dd></div></dl>
         <section v-if="selectedAdmin && auth.isAdmin" class="space-y-3 rounded-xl border border-gray-200 p-4 dark:border-dark-700" data-testid="admin-upstream-detail">
+          <div v-if="selectedAlert" class="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:bg-amber-400/15 dark:text-amber-200" data-testid="admin-token-alert-detail">
+            <Icon name="exclamationTriangle" size="sm" class="mt-0.5 shrink-0" aria-hidden="true" />
+            <p><strong class="mr-2">{{ t('modelTests.tokenAlert') }}</strong>{{ alertDetail(selectedAdmin, selectedAlert) }}</p>
+          </div>
           <p class="text-sm"><span class="mr-2 text-gray-500">{{ t('modelTests.upstream') }}</span><strong>{{ upstreamLabel(selectedAdmin) }}</strong></p>
           <template v-if="selectedAdmin.upstream_attempts.length"><h3 class="text-xs font-medium text-gray-500">{{ t('modelTests.attempts') }}</h3><ol class="space-y-2"><li v-for="(attempt, index) in selectedAdmin.upstream_attempts" :key="`${attempt.account_id}-${index}`" class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-50 px-3 py-2 text-sm dark:bg-dark-800"><span class="min-w-0 break-words">{{ index + 1 }}. {{ attempt.account_name || `#${attempt.account_id}` }}</span><span class="text-xs" :class="attempt.success ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-300'">{{ t(attempt.success ? 'modelTests.attemptSucceeded' : 'modelTests.attemptFailed') }}{{ attempt.status_code ? ` · HTTP ${attempt.status_code}` : '' }}</span></li></ol></template>
         </section>
@@ -207,6 +231,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { prepareSvgPreview, QUICK_TEST_PROMPTS } from '@/utils/availabilityQuickTests'
+import { modelTestTokenAlerts, type ModelTestTokenAlert } from '@/utils/modelTestTokenAlerts'
 import { getCatalog } from '@/api/admin/availability'
 import { modelTestsAPI, type AdminModelTestJob, type ModelTestJob, type ModelTestKind, type ModelTestPlan, type ModelTestPlanInput, type ModelTestOverview, type ModelTestKey, type ModelTestGroup } from '@/api/modelTests'
 
@@ -222,6 +247,11 @@ const tabs = computed(() => [{ id: 'automatic' as Tab, label: t('modelTests.auto
 const overview = ref<ModelTestOverview>({ plans: [], jobs: [], retention_hours: 24 })
 const mine = ref<ModelTestJob[]>([])
 const adminJobs = ref<AdminModelTestJob[]>([])
+const onlyTokenAlerts = ref(false)
+const tokenAlerts = computed(() => modelTestTokenAlerts(adminJobs.value))
+const adminRecords = computed(() => adminJobs.value
+  .filter(job => !onlyTokenAlerts.value || tokenAlerts.value.has(job.id))
+  .map(job => ({ job, alert: tokenAlerts.value.get(job.id) })))
 const keys = ref<ModelTestKey[]>([])
 const keysLoading = ref(false)
 const keysReady = ref(false)
@@ -239,6 +269,7 @@ const resultOpen = ref(false)
 const detailLoading = ref(false)
 const selected = ref<ModelTestJob | null>(null)
 const selectedAdmin = ref<AdminModelTestJob | null>(null)
+const selectedAlert = computed(() => selectedAdmin.value && tokenAlerts.value.get(selectedAdmin.value.id))
 const resultAdmin = ref(false)
 const previewFailed = ref(false)
 const now = ref(new Date().toISOString())
@@ -290,6 +321,11 @@ function intervalLabel(minutes = defaultPlanForm.interval_minutes) {
     : t('modelTests.everyMinutes', { count: minutes })
 }
 const isActiveJob = (job: ModelTestJob) => job.status === 'queued' || job.status === 'running'
+function alertDetail(job: AdminModelTestJob, alert: ModelTestTokenAlert) {
+  return t('modelTests.tokenAlertDetail', {
+    input: job.input_tokens.toLocaleString(), reference: alert.reference.toLocaleString(), ratio: alert.ratio.toFixed(2)
+  })
+}
 const planHasActiveJob = (id: number) => adminJobs.value.some(job => job.plan_id === id && isActiveJob(job))
 function upstreamLabel(job: AdminModelTestJob) { return job.upstream_account_name || (job.upstream_account_id ? `#${job.upstream_account_id}` : t(isActiveJob(job) ? 'modelTests.upstreamWaiting' : 'modelTests.upstreamMissing')) }
 const stats = computed(() => {

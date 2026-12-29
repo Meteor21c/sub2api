@@ -202,6 +202,83 @@ describe('ModelTestsView', () => {
     customer.unmount()
   })
 
+  it('flags unusual input per completed probe, filters locally, and explains it only in the admin detail', async () => {
+    mock.auth.isAdmin = true; mock.route.path = '/admin/model-tests'
+    const probe = { ...adminJob, model: 'gpt-6.3-astra' }
+    const rows = [
+      { ...probe, id: 'normal', input_tokens: 1568, output_tokens: 15570 },
+      { ...probe, id: 'long', input_tokens: 1568, output_tokens: 80104 },
+      { ...probe, id: 'medium', input_tokens: 2666, output_tokens: 39535 },
+      { ...probe, id: 'short', input_tokens: 2800, output_tokens: 5395 },
+      { ...probe, id: 'high', input_tokens: 4759, output_tokens: 74864 },
+      { ...probe, id: 'high2', input_tokens: 4761, output_tokens: 68713 },
+      { ...probe, id: 'high3', input_tokens: 4761, output_tokens: 79741 }
+    ]
+    mock.adminJobs.mockResolvedValue(rows)
+    mock.adminDetail.mockResolvedValue(rows[4])
+    const wrapper = render(); await flushPromises()
+    const records = wrapper.get('[data-testid="admin-test-records"]')
+    expect(records.text()).toContain('只看 Token 异常（5）')
+    expect(records.get('[data-testid="admin-job-normal"]').text()).toContain('输入 1,568 · 输出 15,570')
+    expect(records.find('[data-testid="token-alert-normal"]').exists()).toBe(false)
+    expect(records.find('[data-testid="token-alert-long"]').exists()).toBe(false)
+    expect(records.get('[data-testid="token-alert-medium"]').text()).toContain('1.70×')
+    expect(records.get('[data-testid="token-alert-high"]').text()).toContain('3.04×')
+    expect(records.get('[data-testid="admin-job-high"]').text()).toContain('已完成')
+    await records.get('[data-testid="only-token-alerts"]').setValue(true)
+    expect(records.findAll('[data-testid^="admin-job-"]')).toHaveLength(5)
+    expect(records.find('[data-testid="admin-job-normal"]').exists()).toBe(false)
+    expect(mock.adminJobs).toHaveBeenCalledTimes(1)
+    expect(mock.retryJob).not.toHaveBeenCalled()
+    expect(mock.runPlan).not.toHaveBeenCalled()
+    await records.get('[data-testid="view-admin-job-high"]').trigger('click'); await flushPromises()
+    expect(wrapper.get('[data-testid="admin-token-alert-detail"]').text()).toContain('同模型同题参考值 1,568 的 3.04 倍')
+    wrapper.unmount()
+
+    mock.auth.isAdmin = false; mock.route.path = '/model-tests'
+    const publicJob = { ...job, source: 'scheduled' as const, plan_id: plan.id, model: probe.model, input_tokens: 4759, output_tokens: 74864 }
+    mock.overview.mockResolvedValue({ plans: [plan], jobs: [publicJob], retention_hours: 24 })
+    mock.detail.mockResolvedValue(publicJob)
+    const customer = render(); await flushPromises()
+    await customer.findAll('button').find(b => b.text().includes('查看结果'))!.trigger('click'); await flushPromises()
+    expect(customer.text()).toContain('4,759')
+    expect(customer.text()).not.toContain('Token 异常')
+    expect(customer.text()).not.toContain('Private final channel')
+    expect(mock.adminJobs).toHaveBeenCalledTimes(1)
+    customer.unmount()
+  })
+
+  it('compares other fixed questions only with independent matching channels and clears stale warnings on refresh', async () => {
+    mock.auth.isAdmin = true; mock.route.path = '/admin/model-tests'
+    const candy = { ...adminJob, test_kind: 'candy' as const, verdict: 'correct' as const, input_tokens: 1800 }
+    const reference = { ...candy, id: 'one', upstream_account_id: 1, input_tokens: 1200 }
+    const other = { ...reference, id: 'two', upstream_account_id: 2 }
+    const unrelated = [
+      { ...other, id: 'retry', upstream_account_id: 1 },
+      { ...other, id: 'other-model', model: 'another-model' },
+      { ...other, id: 'other-prompt', test_kind: 'pelican' },
+      { ...other, id: 'failed', status: 'failed' },
+      { ...other, id: 'user', source: 'user' },
+      { ...other, id: 'missing', output_tokens: 0 }
+    ]
+    mock.adminJobs.mockResolvedValueOnce([candy, reference, ...unrelated])
+      .mockResolvedValueOnce([candy, reference, other, { ...candy, id: 'below', input_tokens: 1799 }])
+      .mockResolvedValueOnce([candy, reference, other, { ...candy, id: 'tie', upstream_account_id: 3 }])
+    const wrapper = render(); await flushPromises()
+    const refresh = async () => { await wrapper.get('button[aria-label="刷新"]').trigger('click'); await flushPromises() }
+    expect(wrapper.text()).not.toContain('疑似 Token 异常')
+    await refresh()
+    expect(wrapper.get(`[data-testid="admin-job-${candy.id}"]`).text()).toContain('回答正确')
+    expect(wrapper.get(`[data-testid="token-alert-${candy.id}"]`).text()).toContain('1.50×')
+    expect(wrapper.find('[data-testid="token-alert-below"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="only-token-alerts"]').setValue(true)
+    await refresh()
+    expect(wrapper.text()).toContain('暂无疑似 Token 异常的记录')
+    await wrapper.get('[data-testid="only-token-alerts"]').setValue(false)
+    expect(wrapper.findAll('[data-testid^="admin-job-"]')).toHaveLength(4)
+    wrapper.unmount()
+  })
+
   it('deletes a confirmed record and refreshes the shared results', async () => {
     mock.auth.isAdmin = true; mock.route.path = '/admin/model-tests'
     mock.adminJobs.mockResolvedValueOnce([adminJob]).mockResolvedValue([])

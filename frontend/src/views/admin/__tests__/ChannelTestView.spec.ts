@@ -121,6 +121,11 @@ const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8
 const pngDataURL = `data:image/png;base64,${tinyPng}`
 const screenshot = () => new File([Uint8Array.from(atob(tinyPng), character => character.charCodeAt(0))], 'screenshot.png', { type: 'image/png' })
 
+const reportedUsage = {
+  prompt_tokens: 1568, completion_tokens: 15570, total_tokens: 17138,
+  cached_tokens: 1024, cache_creation_tokens: 48, reasoning_tokens: 112, usage_source: 'upstream'
+}
+
 function makeTurn(status: 'running' | 'succeeded' | 'failed' | 'cancelled' = 'succeeded') {
   return {
     id: 101,
@@ -178,7 +183,7 @@ describe('Availability V2 administrator page', () => {
     setSchedulable.mockReset().mockResolvedValue({ id: 7, schedulable: false })
     streamTurn.mockReset().mockImplementation(async (_id, _payload, options) => {
       const runningTurn = makeTurn('running')
-      const completedTurn = makeTurn()
+      const completedTurn = { ...makeTurn(), usage: reportedUsage }
       options.onEvent({ type: 'turn_started', conversation_id: 99, turn_id: 101, seq: 1, at: '2026-09-11T02:00:00Z', turn: runningTurn })
       options.onEvent({ type: 'attempt_started', conversation_id: 99, turn_id: 101, seq: 2, at: '2026-09-11T02:00:00Z', attempt: runningTurn.attempts[1] })
       options.onEvent({ type: 'attempt_failed', conversation_id: 99, turn_id: 101, seq: 3, at: '2026-09-11T02:00:00Z', attempt: completedTurn.attempts[0], error: 'rate limited' })
@@ -256,6 +261,11 @@ describe('Availability V2 administrator page', () => {
     expect(wrapper.text()).toContain('second account')
     expect(wrapper.text()).toContain('first account')
     expect(wrapper.text()).toContain('attemptFailedEvent')
+    const usage = wrapper.get('[data-testid="availability-token-usage"]').text()
+    expect(usage).toContain('first account')
+    expect(usage).not.toContain('second account')
+    expect(usage).toContain('admin.channelTest.tokenReported')
+    for (const tokens of [1568, 15570, 17138, 1024, 48, 112]) expect(usage).toContain(tokens.toLocaleString())
     const conversationPanel = wrapper.get('[data-testid="availability-conversation-panel"]')
     expect(conversationPanel.find('[data-testid="availability-events"]').exists()).toBe(false)
     expect(conversationPanel.find('[data-testid="availability-attempts-panel"]').exists()).toBe(false)
@@ -450,6 +460,74 @@ describe('Availability V2 administrator page', () => {
     wrapper.unmount()
   })
 
+  it('retains usage sources in history and distinguishes missing data from zero', async () => {
+    listConversations.mockResolvedValue({ items: [conversation], total: 1 })
+    getConversation.mockResolvedValue({
+      conversation, total: 4, turns: [
+        { ...makeTurn(), id: 101, usage: reportedUsage },
+        { ...makeTurn(), id: 102, usage: { ...reportedUsage, usage_source: 'mixed' } },
+        { ...makeTurn(), id: 103, usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5, usage_source: 'estimated' } },
+        { ...makeTurn(), id: 104 }
+      ]
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('[data-testid="availability-history-restore-99"]').trigger('click')
+    await flushPromises()
+    const rows = wrapper.findAll('[data-testid="availability-token-usage"]')
+    expect(rows).toHaveLength(4)
+    expect(rows[0]!.text()).toContain('tokenReported')
+    expect(rows[1]!.text()).toContain('tokenMixed')
+    expect(rows[2]!.text()).toContain('tokenEstimated')
+    expect(rows[2]!.text()).not.toContain('tokenCached')
+    expect(rows[3]!.text()).toBe('admin.channelTest.tokenMissing')
+    expect(streamTurn).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('compares only an isolated, measured preset with a matching model', async () => {
+    const session = { ...conversation, model: 'gpt-6.3-astra' }
+    const probe = {
+      ...makeTurn(), attempts: [], prompt: QUICK_TEST_PROMPTS.pelican,
+      usage: { ...reportedUsage, prompt_tokens: 4761, total_tokens: 20331 }
+    }
+    listConversations.mockResolvedValue({ items: [session], total: 1 })
+    const wrapper = mountPage()
+    await flushPromises()
+    for (const [turn, expected] of [
+      [probe, 1], [{ ...probe, has_image: true }, 0], [{ ...probe, prompt: 'hello' }, 0],
+      [{ ...probe, usage: { ...probe.usage, usage_source: 'mixed' } }, 0],
+      [{ ...probe, attempts: makeTurn().attempts }, 0]
+    ] as const) {
+      getConversation.mockResolvedValueOnce({ conversation: session, total: 2, turns: [turn, { ...probe, id: 102 }] })
+      await wrapper.get('[data-testid="availability-history-restore-99"]').trigger('click')
+      await flushPromises()
+      // The saved model is no longer offered in the test catalog.
+      expect(wrapper.findAll('[data-testid="availability-token-usage"]')).toHaveLength(2)
+      expect(wrapper.get('[data-testid="availability-send"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.findAll('[data-testid="availability-token-alert"]')).toHaveLength(expected)
+    }
+    wrapper.unmount()
+  })
+
+  it('shows the latest model usage and marks partial estimates', async () => {
+    getCatalog.mockResolvedValue({
+      ...catalog, models: [{
+        ...catalog.models[0], last_test: {
+          at: conversation.created_at, success: true, account_name: 'first account', model: 'gpt-test',
+          usage: { ...reportedUsage, usage_source: 'mixed' }
+        }
+      }]
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const latest = wrapper.get('[data-testid="availability-last-usage"]').text()
+    expect(latest).toContain(reportedUsage.prompt_tokens.toLocaleString())
+    expect(latest).toContain(reportedUsage.completion_tokens.toLocaleString())
+    expect(latest).toContain('tokenMixed')
+    wrapper.unmount()
+  })
+
   it('refreshes persisted conversation state after a stream ends without a terminal event', async () => {
     streamTurn.mockResolvedValueOnce({ receivedTerminalEvent: false, lastSeq: 2 })
     const wrapper = mountPage()
@@ -467,6 +545,7 @@ describe('Availability V2 administrator page', () => {
 
     expect(streamTurn).toHaveBeenCalledTimes(2)
     expect(streamTurn.mock.calls[1][1]).toEqual({ prompt: 'hello', client_request_id: firstRequest.client_request_id })
+    expect(wrapper.get('[data-testid="availability-token-usage"]').text()).toContain(reportedUsage.total_tokens.toLocaleString())
     expect(showSuccess).toHaveBeenCalled()
     wrapper.unmount()
   })

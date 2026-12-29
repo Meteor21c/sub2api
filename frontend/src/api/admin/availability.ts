@@ -8,6 +8,7 @@
  */
 
 import { apiClient, buildApiUrl } from '../client'
+import type { AccountDebugTestUsage } from './accounts'
 import { ADMIN_UI_REQUEST_HEADER } from '../adminUIRequest'
 import { getLocale } from '@/i18n'
 
@@ -53,6 +54,7 @@ export interface AvailabilityLastTest {
   success: boolean
   first_response_ms: number | null
   total_ms: number | null
+  usage?: AccountDebugTestUsage | null
 }
 
 export interface AvailabilityModel {
@@ -112,6 +114,7 @@ export interface AvailabilityTurn {
   first_response_ms: number | null
   total_ms: number | null
   attempts: AvailabilityAttempt[]
+  usage?: AccountDebugTestUsage | null
   error?: string
 }
 

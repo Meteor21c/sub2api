@@ -113,6 +113,7 @@ type AvailabilityTurn struct {
 	FirstResponseMs *int64                `json:"first_response_ms"`
 	TotalMs         *int64                `json:"total_ms"`
 	Attempts        []AvailabilityAttempt `json:"attempts"`
+	Usage           *TestUsage            `json:"usage,omitempty"`
 	Error           string                `json:"error,omitempty"`
 }
 
@@ -148,13 +149,14 @@ type AvailabilityAccount struct {
 }
 
 type AvailabilityLastTest struct {
-	At              string `json:"at"`
-	AccountID       int64  `json:"account_id"`
-	AccountName     string `json:"account_name"`
-	Model           string `json:"model"`
-	Success         bool   `json:"success"`
-	FirstResponseMs *int64 `json:"first_response_ms"`
-	TotalMs         *int64 `json:"total_ms"`
+	At              string     `json:"at"`
+	AccountID       int64      `json:"account_id"`
+	AccountName     string     `json:"account_name"`
+	Model           string     `json:"model"`
+	Success         bool       `json:"success"`
+	FirstResponseMs *int64     `json:"first_response_ms"`
+	TotalMs         *int64     `json:"total_ms"`
+	Usage           *TestUsage `json:"usage,omitempty"`
 }
 
 type AvailabilityModel struct {
@@ -204,6 +206,7 @@ type AvailabilityStreamTurnInput struct {
 type AvailabilityV2TurnUpdate struct {
 	Status          string
 	Content         string
+	Usage           *TestUsage
 	Error           string
 	CompletedAt     *time.Time
 	FirstResponseMs *int64
@@ -1104,6 +1107,7 @@ type availabilityAttemptTracker struct {
 	initialAttemptCount    int
 	current                *AvailabilityAttempt
 	content                strings.Builder
+	usage                  *TestUsage
 	firstResponseAt        time.Time
 	attemptFirstResponseAt time.Time
 	persistErr             error
@@ -1323,6 +1327,19 @@ func (t *availabilityAttemptTracker) finalizeRunning(status, message string) {
 func (t *availabilityAttemptTracker) applyResult(result *AccountTestDebugResult) {
 	if result == nil {
 		return
+	}
+	// The debugger returns the final account's usage. Do not add intermediate
+	// SSE snapshots, failed attempts, or cached/reasoning breakdowns a second time.
+	usage := result.Usage
+	if usage.separateCacheInput {
+		usage.PromptTokens += usage.CachedTokens + usage.CacheCreationTokens
+		usage.separateCacheInput = false
+	}
+	if (result.Success || usage.UsageSource == "upstream") &&
+		(usage.PromptTokens > 0 || usage.CompletionTokens > 0 || usage.TotalTokens > 0) {
+		// A partial stream may only report one side in its last usage event.
+		usage.TotalTokens = max(usage.TotalTokens, usage.PromptTokens+usage.CompletionTokens)
+		t.usage = &usage
 	}
 	if t.content.Len() == 0 && result.Content != "" {
 		_, _ = t.content.WriteString(result.Content)
@@ -1634,6 +1651,9 @@ func (s *AvailabilityV2Service) finalizeAvailabilityTurn(run *availabilityRun, o
 		FirstResponseMs: firstResponseMs,
 		TotalMs:         &totalMs,
 	}
+	if tracker != nil && status != AvailabilityTurnCancelled {
+		update.Usage = tracker.usage
+	}
 	finalizeErr := s.repo.FinalizeTurn(persistCtx, ownerUserID, conversation.ID, turn.ID, update)
 	if finalizeErr != nil {
 		// A cancellation may have won the conditional update concurrently.  Do
@@ -1654,6 +1674,7 @@ func (s *AvailabilityV2Service) finalizeAvailabilityTurn(run *availabilityRun, o
 		finalTurn = cloneAvailabilityTurn(turn)
 		finalTurn.Status = status
 		finalTurn.Content = availabilityTurnContent(tracker)
+		finalTurn.Usage = update.Usage
 		finalTurn.Error = message
 		finalTurn.CompletedAt = &completedAt
 		finalTurn.FirstResponseMs = firstResponseMs
@@ -1892,6 +1913,10 @@ func cloneAvailabilityTurn(input *AvailabilityTurn) *AvailabilityTurn {
 		return nil
 	}
 	output := *input
+	if input.Usage != nil {
+		usage := *input.Usage
+		output.Usage = &usage
+	}
 	if input.CompletedAt != nil {
 		value := *input.CompletedAt
 		output.CompletedAt = &value

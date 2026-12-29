@@ -343,6 +343,13 @@
                       <span class="mt-0.5 block truncate text-gray-500 dark:text-gray-400" :title="`${model.last_test.account_name} · ${model.last_test.model} · ${formatDateTime(model.last_test.at)}`">
                         {{ t('admin.channelTest.testedBy') }}: {{ model.last_test.account_name }} · {{ model.last_test.model }}
                       </span>
+                      <span v-if="model.last_test.usage" class="mt-1 flex flex-wrap gap-x-2 tabular-nums text-gray-600 dark:text-gray-300" data-testid="availability-last-usage">
+                        <span>{{ t('admin.channelTest.tokenInput') }} {{ model.last_test.usage.prompt_tokens.toLocaleString() }}</span>
+                        <span>{{ t('admin.channelTest.tokenOutput') }} {{ model.last_test.usage.completion_tokens.toLocaleString() }}</span>
+                        <span v-if="model.last_test.usage.usage_source === 'estimated' || model.last_test.usage.usage_source === 'mixed'" class="text-amber-700 dark:text-amber-300">
+                          {{ t(model.last_test.usage.usage_source === 'mixed' ? 'admin.channelTest.tokenMixed' : 'admin.channelTest.tokenEstimated') }}
+                        </span>
+                      </span>
                     </template>
                     <span v-else class="block text-gray-500 dark:text-gray-400">{{ t('admin.channelTest.lastTest') }} · {{ t('admin.channelTest.noTest') }}</span>
                   </span>
@@ -405,6 +412,8 @@
                         <span>{{ t('admin.channelTest.totalTime') }} {{ formatMs(turn.total_ms) }}</span>
                       </div>
                     </div>
+
+                    <TurnTokenUsage v-if="turn.status !== 'running'" :turn="turn" :first-turn="turn === turns[0]" :model="conversation.model" />
 
                     <div class="rounded-2xl bg-indigo-50/70 px-4 py-3 text-sm leading-6 text-gray-800 dark:bg-indigo-900/20 dark:text-gray-100">
                       <div class="mb-1 text-[11px] font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">{{ t('admin.channelTest.operator') }}</div>
@@ -745,6 +754,7 @@ import type {
 } from '@/api/admin/availability'
 import Icon from '@/components/icons/Icon.vue'
 import QuickTestResult from '@/components/admin/availability/QuickTestResult.vue'
+import TurnTokenUsage from '@/components/admin/availability/TurnTokenUsage.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import { useAppStore } from '@/stores'
 import type { AdminGroup, UpdateAccountRequest } from '@/types'
@@ -954,7 +964,10 @@ async function loadCatalog(
         groupAccounts.value = loaded.accounts
       }
     }
-    if (selectedModelId.value && !loaded.models.some(model => model.id === selectedModelId.value)) {
+    // Clearing a restored model would also clear its history via the synchronous
+    // selection watcher. A retired model stays readable, while canSend requires a live match.
+    if (selectedModelId.value && conversation.value?.model !== selectedModelId.value &&
+        !loaded.models.some(model => model.id === selectedModelId.value)) {
       selectedModelId.value = ''
     }
     pageError.value = ''

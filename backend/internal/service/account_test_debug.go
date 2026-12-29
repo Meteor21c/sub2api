@@ -28,6 +28,9 @@ type TestUsage struct {
 	CacheCreationTokens int    `json:"cache_creation_tokens"`
 	ReasoningTokens     int    `json:"reasoning_tokens"`
 	UsageSource         string `json:"usage_source,omitempty"`
+	// Native Messages streams report cache reads/writes outside input_tokens.
+	// Keep raw counters intact for pricing and normalize only for display.
+	separateCacheInput bool
 }
 
 // AccountTestDebugTiming contains monotonic request timings in milliseconds.
@@ -672,6 +675,7 @@ func newFailedAccountTestResult(account *Account, modelID, message string) *Acco
 }
 
 func (capture *AccountTestCapture) mergeUsage(next TestUsage) {
+	capture.usage.separateCacheInput = capture.usage.separateCacheInput || next.separateCacheInput
 	if next.PromptTokens > 0 {
 		capture.usage.PromptTokens = next.PromptTokens
 	}
@@ -704,6 +708,11 @@ func extractTestUsage(data map[string]any) *TestUsage {
 		return nil
 	}
 	raw, ok := data["usage"].(map[string]any)
+	if !ok && data["type"] == "message_start" {
+		if message, found := data["message"].(map[string]any); found {
+			raw, ok = message["usage"].(map[string]any)
+		}
+	}
 	if !ok {
 		// Gemini uses usageMetadata rather than usage. Compatible gateways may
 		// preserve that native name while wrapping the response under response.
@@ -729,6 +738,9 @@ func extractTestUsage(data map[string]any) *TestUsage {
 		ReasoningTokens:     testUsageInt(raw, "reasoning_tokens", "thoughtsTokenCount"),
 		UsageSource:         "upstream",
 	}
+	if data["type"] == "message_start" {
+		usage.separateCacheInput = raw["cache_read_input_tokens"] != nil || raw["cache_creation_input_tokens"] != nil
+	}
 	for _, key := range []string{"prompt_tokens_details", "input_tokens_details", "completion_tokens_details", "output_tokens_details"} {
 		if details, ok := raw[key].(map[string]any); ok {
 			if usage.CachedTokens == 0 {
@@ -742,7 +754,8 @@ func extractTestUsage(data map[string]any) *TestUsage {
 	if usage.TotalTokens == 0 {
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
-	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 &&
+		(!usage.separateCacheInput || (usage.CachedTokens == 0 && usage.CacheCreationTokens == 0)) {
 		return nil
 	}
 	return usage
@@ -806,7 +819,7 @@ func (capture *AccountTestCapture) Result(prompt string) (content, raw string, m
 	if !capture.usageSeen {
 		usage.UsageSource = "estimated"
 	}
-	if usage.PromptTokens == 0 {
+	if usage.PromptTokens == 0 && !(usage.separateCacheInput && (usage.CachedTokens > 0 || usage.CacheCreationTokens > 0)) {
 		usage.PromptTokens = estimateTestTokens(prompt)
 		if capture.usageSeen {
 			usage.UsageSource = "mixed"
