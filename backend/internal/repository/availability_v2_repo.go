@@ -107,6 +107,7 @@ func (r *availabilityV2Repository) ListConversations(ctx context.Context, ownerU
 		SELECT COUNT(*)
 		FROM availability_conversations
 		WHERE owner_user_id = $1
+		  AND updated_at >= NOW() - INTERVAL '7 days'
 		  AND ($2 = '' OR title ILIKE '%' || $2 || '%' OR model ILIKE '%' || $2 || '%')
 	`, ownerUserID, search).Scan(&total); err != nil {
 		return nil, 0, err
@@ -116,6 +117,7 @@ func (r *availabilityV2Repository) ListConversations(ctx context.Context, ownerU
 		SELECT id, group_id, account_id, model, title, created_at, updated_at
 		FROM availability_conversations
 		WHERE owner_user_id = $1
+		  AND updated_at >= NOW() - INTERVAL '7 days'
 		  AND ($2 = '' OR title ILIKE '%' || $2 || '%' OR model ILIKE '%' || $2 || '%')
 		ORDER BY updated_at DESC, id DESC
 		LIMIT $3 OFFSET $4
@@ -686,6 +688,75 @@ func (r *availabilityV2Repository) ListRecentTests(ctx context.Context, ownerUse
 		return nil, err
 	}
 	return results, nil
+}
+
+func (r *availabilityV2Repository) DeleteExpiredConversations(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if err := r.ensureDB(); err != nil {
+		return 0, err
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id
+		FROM availability_conversations
+		WHERE updated_at < $1
+		ORDER BY updated_at ASC, id ASC
+		LIMIT $2
+	`, cutoff, limit)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]int64, 0, limit)
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+
+	idArray := pq.Array(ids)
+	// Delete events via turn_id so Postgres uses the (turn_id, seq) unique index
+	// and the (conversation_id, client_request_id) unique index on availability_turns.
+	for _, stmt := range []string{
+		`DELETE FROM availability_events WHERE turn_id IN (SELECT id FROM availability_turns WHERE conversation_id = ANY($1))`,
+		`DELETE FROM availability_attempts WHERE conversation_id = ANY($1)`,
+		`DELETE FROM availability_turns WHERE conversation_id = ANY($1)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, idArray); err != nil {
+			return 0, err
+		}
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM availability_conversations WHERE id = ANY($1)`, idArray)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return int64(len(ids)), nil
+	}
+	return affected, nil
 }
 
 func scanAvailabilityConversation(scanner availabilityScanner) (*service.AvailabilityConversation, error) {

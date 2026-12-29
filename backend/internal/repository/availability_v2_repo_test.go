@@ -40,3 +40,34 @@ func TestAvailabilityVisionTurnStoresDigestButDoesNotReturnItToTheClient(t *test
 	}
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestAvailabilityDeleteExpiredConversationsCascadesChildrenInTransaction(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewAvailabilityV2Repository(db)
+
+	cutoff := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id FROM availability_conversations WHERE updated_at < \$1 ORDER BY updated_at ASC, id ASC LIMIT \$2`).
+		WithArgs(cutoff, 100).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(11).AddRow(12))
+	mock.ExpectExec(`DELETE FROM availability_events WHERE turn_id IN \(SELECT id FROM availability_turns WHERE conversation_id = ANY\(\$1\)\)`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 50))
+	mock.ExpectExec(`DELETE FROM availability_attempts WHERE conversation_id = ANY\(\$1\)`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 4))
+	mock.ExpectExec(`DELETE FROM availability_turns WHERE conversation_id = ANY\(\$1\)`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`DELETE FROM availability_conversations WHERE id = ANY\(\$1\)`).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectCommit()
+
+	deleted, err := repo.DeleteExpiredConversations(context.Background(), cutoff, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

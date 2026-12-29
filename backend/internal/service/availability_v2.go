@@ -16,6 +16,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/gin-gonic/gin"
@@ -49,6 +50,11 @@ const (
 	availabilityRunTimeout         = 15 * time.Minute
 	availabilityPersistenceTimeout = 15 * time.Second
 	availabilityCancelWait         = 5 * time.Second
+	availabilityRetentionDuration  = 7 * 24 * time.Hour
+	availabilityCleanupInterval    = time.Hour
+	availabilityCleanupStartDelay  = 5 * time.Second
+	availabilityCleanupBatchSize   = 100
+	availabilityCleanupMaxBatches  = 20
 	availabilityMaxSearchLength    = 100
 	availabilityMaxClientRequestID = 200
 	availabilityMaxPromptLength    = 256 * 1024
@@ -243,6 +249,7 @@ type AvailabilityV2Repository interface {
 	ListEvents(ctx context.Context, ownerUserID, conversationID, turnID int64) ([]AvailabilityEvent, error)
 	UpdateConversationAt(ctx context.Context, ownerUserID, conversationID int64, at time.Time) error
 	ListRecentTests(ctx context.Context, ownerUserID, groupID int64, accountIDs []int64) ([]AvailabilityLastTest, error)
+	DeleteExpiredConversations(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
 
 // AvailabilityV2Service owns the persistent turn lifecycle and the in-process
@@ -258,6 +265,10 @@ type AvailabilityV2Service struct {
 
 	runsMu sync.Mutex
 	runs   map[string]*availabilityRun
+
+	cleanupStartOnce sync.Once
+	cleanupStopOnce  sync.Once
+	cleanupStopCh    chan struct{}
 }
 
 func NewAvailabilityV2Service(
@@ -268,12 +279,13 @@ func NewAvailabilityV2Service(
 	accountTest *AccountTestService,
 ) *AvailabilityV2Service {
 	return &AvailabilityV2Service{
-		repo:        repo,
-		accountRepo: accountRepo,
-		groupRepo:   groupRepo,
-		concurrency: concurrency,
-		accountTest: accountTest,
-		runs:        make(map[string]*availabilityRun),
+		repo:          repo,
+		accountRepo:   accountRepo,
+		groupRepo:     groupRepo,
+		concurrency:   concurrency,
+		accountTest:   accountTest,
+		runs:          make(map[string]*availabilityRun),
+		cleanupStopCh: make(chan struct{}),
 	}
 }
 
@@ -284,7 +296,100 @@ func ProvideAvailabilityV2Service(
 	concurrency *ConcurrencyService,
 	accountTest *AccountTestService,
 ) *AvailabilityV2Service {
-	return NewAvailabilityV2Service(repo, accountRepo, groupRepo, concurrency, accountTest)
+	svc := NewAvailabilityV2Service(repo, accountRepo, groupRepo, concurrency, accountTest)
+	svc.StartRetentionCleanup()
+	return svc
+}
+
+// StartRetentionCleanup starts the background 7-day retention loop that prunes
+// expired availability conversations and their turns, attempts, and events.
+func (s *AvailabilityV2Service) StartRetentionCleanup() {
+	if s == nil || s.repo == nil {
+		return
+	}
+	s.cleanupStartOnce.Do(func() {
+		if s.cleanupStopCh == nil {
+			s.cleanupStopCh = make(chan struct{})
+		}
+		logger.LegacyPrintf("service.availability_v2", "[AvailabilityV2] retention cleanup started retention_days=7 interval=%s batch=%d", availabilityCleanupInterval, availabilityCleanupBatchSize)
+		go s.runRetentionCleanupLoop()
+	})
+}
+
+func (s *AvailabilityV2Service) StopRetentionCleanup() {
+	if s == nil {
+		return
+	}
+	s.cleanupStopOnce.Do(func() {
+		if s.cleanupStopCh != nil {
+			close(s.cleanupStopCh)
+		}
+	})
+}
+
+func (s *AvailabilityV2Service) runRetentionCleanupLoop() {
+	initialTimer := time.NewTimer(availabilityCleanupStartDelay)
+	select {
+	case <-initialTimer.C:
+	case <-s.cleanupStopCh:
+		initialTimer.Stop()
+		return
+	}
+
+	s.runRetentionCleanupPass()
+
+	ticker := time.NewTicker(availabilityCleanupInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			s.runRetentionCleanupPass()
+		case <-s.cleanupStopCh:
+			return
+		}
+	}
+}
+
+func (s *AvailabilityV2Service) runRetentionCleanupPass() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	deleted, err := s.CleanupExpiredConversations(ctx)
+	if err != nil {
+		logger.LegacyPrintf("service.availability_v2", "[AvailabilityV2] retention cleanup failed err=%v", err)
+		return
+	}
+	if deleted > 0 {
+		logger.LegacyPrintf("service.availability_v2", "[AvailabilityV2] cleaned expired conversations count=%d retention_days=7", deleted)
+	}
+}
+
+// CleanupExpiredConversations removes availability conversations (and their
+// child turns, attempts, and events) whose updated_at is older than 7 days.
+func (s *AvailabilityV2Service) CleanupExpiredConversations(ctx context.Context) (int64, error) {
+	if s == nil || s.repo == nil {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().Add(-availabilityRetentionDuration)
+	var total int64
+	for batch := 0; batch < availabilityCleanupMaxBatches; batch++ {
+		if ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+		deleted, err := s.repo.DeleteExpiredConversations(ctx, cutoff, availabilityCleanupBatchSize)
+		if err != nil {
+			return total, err
+		}
+		total += deleted
+		if deleted < availabilityCleanupBatchSize {
+			break
+		}
+		select {
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			return total, ctx.Err()
+		}
+	}
+	return total, nil
 }
 
 func (s *AvailabilityV2Service) CreateConversation(ctx context.Context, input AvailabilityCreateConversationInput) (*AvailabilityConversation, error) {

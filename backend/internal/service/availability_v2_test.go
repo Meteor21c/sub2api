@@ -19,6 +19,9 @@ type availabilityV2TestRepo struct {
 	attempts          []*AvailabilityAttempt
 	events            []AvailabilityEvent
 	nextAttemptID     int64
+	deleteCalls       int
+	deleteBatches     []int64
+	lastDeleteCutoff  time.Time
 }
 
 type availabilityTitleGroupRepo struct{ GroupRepository }
@@ -187,6 +190,37 @@ func (r *availabilityV2TestRepo) UpdateConversationAt(context.Context, int64, in
 
 func (r *availabilityV2TestRepo) ListRecentTests(context.Context, int64, int64, []int64) ([]AvailabilityLastTest, error) {
 	return []AvailabilityLastTest{}, nil
+}
+
+func (r *availabilityV2TestRepo) DeleteExpiredConversations(_ context.Context, cutoff time.Time, _ int) (int64, error) {
+	r.lastDeleteCutoff = cutoff
+	idx := r.deleteCalls
+	r.deleteCalls++
+	if idx < len(r.deleteBatches) {
+		return r.deleteBatches[idx], nil
+	}
+	return 0, nil
+}
+
+func TestAvailabilityCleanupExpiredConversationsBatchesWithSevenDayCutoff(t *testing.T) {
+	repo := &availabilityV2TestRepo{
+		deleteBatches: []int64{availabilityCleanupBatchSize, 37},
+	}
+	svc := &AvailabilityV2Service{repo: repo}
+	before := time.Now().UTC().Add(-availabilityRetentionDuration)
+	deleted, err := svc.CleanupExpiredConversations(context.Background())
+	if err != nil {
+		t.Fatalf("CleanupExpiredConversations() error = %v", err)
+	}
+	if deleted != availabilityCleanupBatchSize+37 {
+		t.Fatalf("deleted = %d, want %d", deleted, availabilityCleanupBatchSize+37)
+	}
+	if repo.deleteCalls != 2 {
+		t.Fatalf("deleteCalls = %d, want 2", repo.deleteCalls)
+	}
+	if repo.lastDeleteCutoff.Before(before.Add(-2*time.Second)) || repo.lastDeleteCutoff.After(before.Add(5*time.Second)) {
+		t.Fatalf("cutoff = %s, want near %s", repo.lastDeleteCutoff, before)
+	}
 }
 
 func TestAvailabilityAccountPrioritiesStayDistinct(t *testing.T) {
