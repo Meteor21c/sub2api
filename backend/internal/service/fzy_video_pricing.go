@@ -23,7 +23,7 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-const fzyMarketplaceURL = "https://www.huanchangai.com/admin-api/router/aiModel/marketplace/byApiKey"
+const fzyMarketplaceURL = "https://admin-aigc.fzyinghe.com/admin-api/router/aiModel/marketplace/byApiKey"
 const fzyPricingSource = "fzyinghe-marketplace-by-api-key"
 
 var fzyVideoMarkup = decimal.RequireFromString("1.15")
@@ -248,7 +248,30 @@ type fzyMarketplaceEntry struct {
 	} `json:"billingRule"`
 }
 
+func fzyValidateMarketplaceEnvelope(body []byte) error {
+	if !gjson.ValidBytes(body) {
+		return errors.New("provider marketplace returned non-JSON response")
+	}
+	var envelope struct {
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return errors.New("provider marketplace response is invalid")
+	}
+	if envelope.Code != 200 {
+		return fmt.Errorf("provider marketplace returned code %d", envelope.Code)
+	}
+	if !gjson.GetBytes(body, "data").IsArray() {
+		return errors.New("provider marketplace response is invalid")
+	}
+	return nil
+}
+
 func fzyMarketplaceModel(body []byte, model string) (*fzyMarketplaceEntry, error) {
+	if err := fzyValidateMarketplaceEnvelope(body); err != nil {
+		return nil, err
+	}
 	var marketplace struct {
 		Code int                   `json:"code"`
 		Data []fzyMarketplaceEntry `json:"data"`
@@ -285,12 +308,16 @@ func fzyScenarioResolutions(value string) []string {
 }
 func fzyDocumentedResolutions(model string) []string {
 	switch model {
-	case "doubao-seedance-1.5-pro", "doubao-seedance-2.5":
+	case "doubao-seedance-1.5-pro":
 		return []string{"480p", "720p", "1080p"}
-	case "doubao-seedance-2.0":
+	case "doubao-seedance-2.0", "doubao-seedance-2.5":
 		return []string{"480p", "720p", "1080p", "4K"}
-	case "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini":
+	case "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5-flash":
 		return []string{"480p", "720p"}
+	case "doubao-seedance-2.6":
+		return []string{"720p", "1080p", "4K"}
+	case "doubao-seedance-2.6-flash":
+		return []string{"480p", "720p", "1080p"}
 	case "kling-v3", "kling-v3-omni":
 		return []string{"720p", "1080p", "4K"}
 	case "MiniMax-H3":
@@ -468,6 +495,19 @@ func ParseFZYVideoPriceSnapshot(body []byte, model string, requestBody []byte) (
 	audio := audioValue.Bool()
 	if !audioValue.Exists() {
 		audio = model != "kling-v3" && model != "kling-v3-omni"
+	}
+	if model == "doubao-seedance-2.6" || model == "doubao-seedance-2.6-flash" {
+		if gjson.GetBytes(requestBody, "draft").Bool() {
+			return empty, errors.New("draft mode is not supported for this model")
+		}
+		for _, item := range gjson.GetBytes(requestBody, "content").Array() {
+			if strings.EqualFold(strings.TrimSpace(item.Get("type").String()), "draft_task") {
+				return empty, errors.New("draft_task is not supported for this model")
+			}
+		}
+	}
+	if model == "doubao-seedance-2.5" && gjson.GetBytes(requestBody, "draft").Bool() && resolution != "480p" {
+		return empty, errors.New("draft mode supports only 480p resolution")
 	}
 	inputVideo := fzyRequestHasInputVideo(requestBody)
 	if model == "kling-v3-omni" && inputVideo && audio {
@@ -846,6 +886,9 @@ func FetchFZYVideoMarketplace(ctx context.Context, client *http.Client, marketpl
 	if err != nil || len(payload) > 2<<20 {
 		return nil, errors.New("provider marketplace response could not be read")
 	}
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") || !gjson.ValidBytes(payload) {
+		return nil, errors.New("provider marketplace returned non-JSON response")
+	}
 	return payload, nil
 }
 func FetchFZYVideoPriceSnapshot(ctx context.Context, client *http.Client, marketplaceURL, apiKey, model string, requestBody []byte) (FZYVideoPriceSnapshot, error) {
@@ -870,10 +913,13 @@ func (s *OpenAIGatewayService) FZYVideoCatalog(ctx context.Context, account *Acc
 	return ParseFZYVideoCatalogBundle(payload, model)
 }
 func ParseFZYVideoCatalogBundle(payload []byte, selectedModel string) (map[string]any, error) {
+	if err := fzyValidateMarketplaceEnvelope(payload); err != nil {
+		return nil, err
+	}
 	available := []string{}
 	models := []map[string]any{}
 	result := map[string]any{"source": fzyPricingSource, "provider": "scenario-video", "fetched_at": time.Now().UTC().Format(time.RFC3339)}
-	for _, model := range []string{"doubao-seedance-1.5-pro", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "kling-v3", "kling-v3-omni", "MiniMax-H3", "tencent-mps-superres"} {
+	for _, model := range []string{"doubao-seedance-1.5-pro", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash", "doubao-seedance-2.6", "doubao-seedance-2.6-flash", "kling-v3", "kling-v3-omni", "MiniMax-H3", "tencent-mps-superres"} {
 		catalog, err := ParseFZYVideoCatalog(payload, model)
 		if err != nil {
 			continue

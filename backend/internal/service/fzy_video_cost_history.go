@@ -101,7 +101,7 @@ func (sample FZYVideoCostSample) duration() (float64, string) {
 
 func defaultFZYVideoHold(model string) float64 {
 	switch model {
-	case "doubao-seedance-2.0", "doubao-seedance-2.5":
+	case "doubao-seedance-2.0", "doubao-seedance-2.5", "doubao-seedance-2.6":
 		return 5
 	case "doubao-seedance-2.0-mini", "tencent-mps-superres":
 		return 1

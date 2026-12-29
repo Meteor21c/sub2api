@@ -81,6 +81,18 @@
             "tokenUnitSize": 1000000
           },
           {
+            "sceneCode": "video-doubao-seedance-2.5-novideo-4k",
+            "sceneName": "无输入视频 4K",
+            "inputMode": "无输入视频",
+            "resolution": "4k",
+            "outputPricePerMillion": "31",
+            "minPrice": null,
+            "surcharges": [],
+            "pricePerSecond": null,
+            "pricingCurrency": "CNY",
+            "tokenUnitSize": 1000000
+          },
+          {
             "sceneCode": "video-doubao-seedance-2.5-video-480p",
             "sceneName": "含输入视频 480p",
             "inputMode": "含输入视频",
@@ -110,6 +122,18 @@
             "inputMode": "含输入视频",
             "resolution": "1080p",
             "outputPricePerMillion": "46",
+            "minPrice": null,
+            "surcharges": [],
+            "pricePerSecond": null,
+            "pricingCurrency": "CNY",
+            "tokenUnitSize": 1000000
+          },
+          {
+            "sceneCode": "video-doubao-seedance-2.5-video-4k",
+            "sceneName": "含输入视频 4K",
+            "inputMode": "含输入视频",
+            "resolution": "4k",
+            "outputPricePerMillion": "19",
             "minPrice": null,
             "surcharges": [],
             "pricePerSecond": null,

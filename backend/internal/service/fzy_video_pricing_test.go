@@ -203,3 +203,71 @@ func TestFetchFZYVideoMarketplaceClassifiesTimeoutWithoutLeakingKey(t *testing.T
 	require.Equal(t, "provider marketplace request timed out", err.Error())
 	require.NotContains(t, err.Error(), "super-secret-fzy-key")
 }
+
+func TestFZYMarketplaceRejectsHTMLAndSurfacesEnvelopeErrors(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, "https://admin-aigc.fzyinghe.com/admin-api/router/aiModel/marketplace/byApiKey", fzyMarketplaceURL)
+
+	htmlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "<!doctype html><html><title>HC-ATOM</title></html>")
+	}))
+	defer htmlServer.Close()
+
+	_, err := FetchFZYVideoMarketplace(context.Background(), htmlServer.Client(), htmlServer.URL, "secret-key-123")
+	require.EqualError(t, err, "provider marketplace returned non-JSON response")
+	require.NotContains(t, err.Error(), "secret-key-123")
+
+	_, err = ParseFZYVideoCatalogBundle([]byte("<!doctype html><html></html>"), "doubao-seedance-2.5")
+	require.EqualError(t, err, "provider marketplace returned non-JSON response")
+
+	_, err = ParseFZYVideoCatalogBundle([]byte(`{"code":503,"msg":"busy","data":null}`), "doubao-seedance-2.5")
+	require.EqualError(t, err, "provider marketplace returned code 503")
+}
+
+func TestFZYSeedance26And25FlashResolutionAndDraftRules(t *testing.T) {
+	t.Parallel()
+	payload := []byte(`{"code":200,"data":[
+		{"innerCode":"doubao-seedance-2.5-flash","discount":"0.7900","billingRule":{"displayMode":"VIDEO_SCENARIOS","pricingCurrency":"CNY","tokenUnitSize":1000000,"scenarioRules":[
+			{"sceneCode":"s25f-novideo","sceneName":"无输入视频","inputMode":"无输入视频","resolution":"480p/720p","outputPricePerMillion":"46"}
+		]}},
+		{"innerCode":"doubao-seedance-2.6","discount":"0.7900","billingRule":{"displayMode":"VIDEO_SCENARIOS","pricingCurrency":"CNY","tokenUnitSize":1000000,"scenarioRules":[
+			{"sceneCode":"s26-novideo-720p","sceneName":"无输入视频 720p","inputMode":"无输入视频","resolution":"720p","outputPricePerMillion":"70"},
+			{"sceneCode":"s26-novideo-1080p","sceneName":"无输入视频 1080p","inputMode":"无输入视频","resolution":"1080p","outputPricePerMillion":"77"},
+			{"sceneCode":"s26-novideo-4k","sceneName":"无输入视频 4K","inputMode":"无输入视频","resolution":"4k","outputPricePerMillion":"31"}
+		]}},
+		{"innerCode":"doubao-seedance-2.6-flash","discount":"0.7900","billingRule":{"displayMode":"VIDEO_SCENARIOS","pricingCurrency":"CNY","tokenUnitSize":1000000,"scenarioRules":[
+			{"sceneCode":"s26f-novideo-480p","sceneName":"无输入视频 480p","inputMode":"无输入视频","resolution":"480p","outputPricePerMillion":"31"},
+			{"sceneCode":"s26f-novideo-720p","sceneName":"无输入视频 720p","inputMode":"无输入视频","resolution":"720p","outputPricePerMillion":"28"},
+			{"sceneCode":"s26f-novideo-1080p","sceneName":"无输入视频 1080p","inputMode":"无输入视频","resolution":"1080p","outputPricePerMillion":"25"}
+		]}}
+	]}`)
+
+	c26, err := ParseFZYVideoCatalog(payload, "doubao-seedance-2.6")
+	require.NoError(t, err)
+	require.Equal(t, []string{"720p", "1080p", "4K"}, c26["resolutions"])
+	p26, err := ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.6", []byte(`{"resolution":"4K"}`))
+	require.NoError(t, err)
+	require.Equal(t, "28.1635", p26.SalePerMillion)
+	_, err = ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.6", []byte(`{"resolution":"480p"}`))
+	require.Error(t, err)
+	_, err = ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.6", []byte(`{"resolution":"720p","draft":true}`))
+	require.Error(t, err)
+	_, err = ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.6", []byte(`{"resolution":"720p","content":[{"type":"draft_task","draft_task":{"id":"cgt-123"}}]}`))
+	require.Error(t, err)
+
+	c26f, err := ParseFZYVideoCatalog(payload, "doubao-seedance-2.6-flash")
+	require.NoError(t, err)
+	require.Equal(t, []string{"480p", "720p", "1080p"}, c26f["resolutions"])
+	_, err = ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.6-flash", []byte(`{"resolution":"4K"}`))
+	require.Error(t, err)
+	_, err = ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.6-flash", []byte(`{"resolution":"720p","draft":true}`))
+	require.Error(t, err)
+
+	c25f, err := ParseFZYVideoCatalog(payload, "doubao-seedance-2.5-flash")
+	require.NoError(t, err)
+	require.Equal(t, []string{"480p", "720p"}, c25f["resolutions"])
+	_, err = ParseFZYVideoPriceSnapshot(payload, "doubao-seedance-2.5-flash", []byte(`{"resolution":"1080p"}`))
+	require.Error(t, err)
+}

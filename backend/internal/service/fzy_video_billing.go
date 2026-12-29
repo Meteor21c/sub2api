@@ -228,7 +228,7 @@ func fzyVideoReservationDuration(model string, body []byte) (int, error) {
 	switch model {
 	case "kling-v3", "kling-v3-omni":
 		minDuration = 3
-	case "doubao-seedance-2.5":
+	case "doubao-seedance-2.5", "doubao-seedance-2.5-flash", "doubao-seedance-2.6", "doubao-seedance-2.6-flash":
 		maxDuration = 30
 	case "doubao-seedance-1.5-pro":
 		maxDuration = 12

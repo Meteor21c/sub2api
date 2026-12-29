@@ -24,6 +24,8 @@ func TestFZYVideoScenarioPricesUseRealBillingUnits(t *testing.T) {
 		{"doubao-seedance-2.0-mini", `{"resolution":"720p"}`, "video-doubao-seedance-2.0-mini-novideo", "token", "7.935"},
 		{"doubao-seedance-2.5", `{"resolution":"720p"}`, "video-doubao-seedance-2.5-novideo-720p", "token", "63.595"},
 		{"doubao-seedance-2.5", `{"resolution":"1080p"}`, "video-doubao-seedance-2.5-novideo-1080p", "token", "69.9545"},
+		{"doubao-seedance-2.5", `{"resolution":"4K"}`, "video-doubao-seedance-2.5-novideo-4k", "token", "28.1635"},
+		{"doubao-seedance-2.5", `{"resolution":"4k","reference_images":["https://example.com/ref.mp4"]}`, "video-doubao-seedance-2.5-video-4k", "token", "17.2615"},
 		{"doubao-seedance-2.0", `{"resolution":"4K"}`, "video-doubao-seedance-2.0-novideo-4k", "token", "23.621"},
 		{"kling-v3", `{"resolution":"720p","audio":true}`, "video-tencent-kling-3.0-audio-720p", "second", "0.82225"},
 		{"kling-v3", `{}`, "video-tencent-kling-3.0-noaudio-1080p", "second", "0.598"},
@@ -80,9 +82,7 @@ func TestFZYVideoCatalogUsesOnlyAvailablePricedCapabilities(t *testing.T) {
 		switch model["model"] {
 		case "doubao-seedance-2.0-mini", "doubao-seedance-2.0-fast":
 			require.Equal(t, []string{"480p", "720p"}, model["resolutions"])
-		case "doubao-seedance-2.5":
-			require.Equal(t, []string{"480p", "720p", "1080p"}, model["resolutions"])
-		case "doubao-seedance-2.0":
+		case "doubao-seedance-2.5", "doubao-seedance-2.0":
 			require.Equal(t, []string{"480p", "720p", "1080p", "4K"}, model["resolutions"])
 		case "kling-v3-omni":
 			require.Equal(t, []string{"720p", "1080p", "4K"}, model["resolutions"])
@@ -110,8 +110,8 @@ func TestFZYVideoScenarioRejectsUnsupportedInputsAndUnits(t *testing.T) {
 	body := fzyCurrentVideoPricing(t)
 	for _, tc := range []struct{ model, request string }{
 		{"doubao-seedance-1.5-pro", `{}`},
-		{"doubao-seedance-2.5", `{"resolution":"4K"}`},
 		{"doubao-seedance-2.0-fast", `{"resolution":"1080p"}`},
+		{"doubao-seedance-2.5", `{"resolution":"720p","draft":true}`},
 		{"kling-v3-omni", `{"resolution":"720p","audio":true,"reference_images":["video:https://example.com/ref"]}`},
 	} {
 		_, err := ParseFZYVideoPriceSnapshot(body, tc.model, []byte(tc.request))
@@ -142,6 +142,9 @@ func TestFZYVideoReservationDurationMatchesProviderRange(t *testing.T) {
 		{"kling-v3", 3, 3, false}, {"kling-v3", 15, 15, false}, {"kling-v3", 16, 0, true}, {"kling-v3", -1, 0, true},
 		{"doubao-seedance-2.0-mini", 3, 0, true}, {"doubao-seedance-2.0", 15, 15, false}, {"doubao-seedance-2.0", 16, 0, true},
 		{"doubao-seedance-2.5", 30, 30, false}, {"doubao-seedance-2.5", 31, 0, true}, {"doubao-seedance-2.5", -1, 30, false},
+		{"doubao-seedance-2.5-flash", 30, 30, false}, {"doubao-seedance-2.5-flash", 31, 0, true}, {"doubao-seedance-2.5-flash", -1, 30, false},
+		{"doubao-seedance-2.6", 30, 30, false}, {"doubao-seedance-2.6", 31, 0, true}, {"doubao-seedance-2.6", -1, 30, false},
+		{"doubao-seedance-2.6-flash", 30, 30, false}, {"doubao-seedance-2.6-flash", 31, 0, true}, {"doubao-seedance-2.6-flash", -1, 30, false},
 		{"doubao-seedance-1.5-pro", 12, 12, false}, {"doubao-seedance-1.5-pro", 13, 0, true},
 	} {
 		got, err := fzyVideoReservationDuration(tc.model, []byte(fmt.Sprintf(`{"duration":%d}`, tc.duration)))
