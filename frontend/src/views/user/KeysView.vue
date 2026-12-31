@@ -1091,43 +1091,15 @@
       @close="closeUseKeyModal"
     />
 
-    <!-- CC Switch import options -->
-    <BaseDialog
+    <!-- One-Click Import Modal (defaults to CC Switch) -->
+    <OneClickImportModal
       :show="pendingCcsRow !== null"
-      :title="t(selectingCodexTransport ? 'keys.ccsClientSelect.transportTitle' : 'keys.ccsClientSelect.title')"
-      width="narrow"
+      :api-key-row="pendingCcsRow"
+      :site-name="publicSettings?.site_name"
+      :site-logo="publicSettings?.site_logo"
       @close="closeCcsClientSelect"
-    >
-      <div class="space-y-4">
-        <p v-if="!selectingCodexTransport" class="text-sm text-gray-600 dark:text-gray-400">
-          {{ t('keys.ccsClientSelect.description') }}
-        </p>
-        <div class="grid grid-cols-2 gap-3">
-          <button
-            v-for="option in ccsClientOptions"
-            :key="option.clientType"
-            type="button"
-            @click="handleCcsClientSelect(option.clientType)"
-            class="flex flex-col items-center gap-2 p-4 rounded-xl border-2 border-gray-200 dark:border-dark-600 hover:border-primary-500 dark:hover:border-primary-500 hover:bg-primary-50 dark:hover:bg-primary-900/20 transition-all"
-          >
-            <Icon :name="option.icon" size="xl" class="text-gray-600 dark:text-gray-400" />
-            <span class="font-medium text-gray-900 dark:text-white">{{
-              t(`keys.ccsClientSelect.${option.label}`)
-            }}</span>
-            <span class="text-xs text-gray-500 dark:text-gray-400">{{
-              t(`keys.ccsClientSelect.${option.label}Desc`)
-            }}</span>
-          </button>
-        </div>
-      </div>
-      <template #footer>
-        <div class="flex justify-end">
-          <button @click="closeCcsClientSelect" class="btn btn-secondary">
-            {{ t('common.cancel') }}
-          </button>
-        </div>
-      </template>
-    </BaseDialog>
+      @select="handleCcsClientSelect"
+    />
 
     <!-- Group Selector Dropdown (Teleported to body to avoid overflow clipping) -->
     <Teleport to="body">
@@ -1222,6 +1194,7 @@ import BulkEditKeysModal from '@/components/keys/BulkEditKeysModal.vue'
 	import SearchInput from '@/components/common/SearchInput.vue'
 	import Icon from '@/components/icons/Icon.vue'
 	import UseKeyModal from '@/components/keys/UseKeyModal.vue'
+	import OneClickImportModal from '@/components/keys/OneClickImportModal.vue'
 	import EndpointPopover from '@/components/keys/EndpointPopover.vue'
 	import GroupBadge from '@/components/common/GroupBadge.vue'
 	import GroupOptionItem from '@/components/common/GroupOptionItem.vue'
@@ -1236,6 +1209,7 @@ import { KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, getKeyGroupProvider, typ
 import {
   CC_SWITCH_USAGE_SCRIPT,
   buildCcSwitchImportDeeplink,
+  formatCcSwitchProviderName,
   type CcSwitchClientType
 } from '@/utils/ccswitchImport'
 
@@ -1407,28 +1381,6 @@ const showResetRateLimitDialog = ref(false)
 const showUseKeyModal = ref(false)
 const showColumnDropdown = ref(false)
 const pendingCcsRow = ref<ApiKey | null>(null)
-const selectingCodexTransport = computed(() => pendingCcsRow.value?.group?.platform === 'openai')
-const ccsClientOptions = computed(() => {
-  if (selectingCodexTransport.value) {
-    return [
-      { clientType: 'codex-http', icon: 'terminal', label: 'codexHttp' },
-      { clientType: 'codex-websocket', icon: 'terminal', label: 'codexWebSocket' }
-    ] as const
-  }
-  if (pendingCcsRow.value?.group?.platform === 'composite') {
-    // Composite Responses WebSocket only reaches OpenAI/Grok targets, so Codex
-    // is imported over HTTP (same as the composite Codex config in UseKeyModal).
-    return [
-      { clientType: 'claude', icon: 'terminal', label: 'claudeCode' },
-      { clientType: 'codex-http', icon: 'terminal', label: 'codexHttp' },
-      { clientType: 'gemini', icon: 'sparkles', label: 'geminiCli' }
-    ] as const
-  }
-  return [
-    { clientType: 'claude', icon: 'terminal', label: 'claudeCode' },
-    { clientType: 'gemini', icon: 'sparkles', label: 'geminiCli' }
-  ] as const
-})
 const selectedKey = ref<ApiKey | null>(null)
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
@@ -2044,29 +1996,33 @@ const resetRateLimitUsage = async () => {
 }
 
 const importToCcswitch = (row: ApiKey) => {
-  const platform = row.group?.platform || 'anthropic'
-
-  if (platform === 'antigravity' || platform === 'openai' || platform === 'composite') {
-    pendingCcsRow.value = row
-    return
-  }
-
-  executeCcsImport(row, platform === 'gemini' ? 'gemini' : 'claude')
+  pendingCcsRow.value = row
 }
 
-const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
+const executeCcsImport = (
+  row: ApiKey,
+  options: {
+    clientType: CcSwitchClientType
+    providerName?: string
+    model?: string
+  }
+) => {
   const baseUrl = publicSettings.value?.api_base_url || window.location.origin
   const platform = row.group?.platform || 'anthropic'
 
   const usageScript = CC_SWITCH_USAGE_SCRIPT
-  const providerName = (publicSettings.value?.site_name || 'sub2api').trim() || 'sub2api'
+  const providerName =
+    (options.providerName || '').trim() ||
+    formatCcSwitchProviderName(publicSettings.value?.site_name, row.name)
   const deeplink = buildCcSwitchImportDeeplink({
     baseUrl,
     platform,
-    clientType,
+    clientType: options.clientType,
     providerName,
     apiKey: row.key,
-    usageScript
+    usageScript,
+    model: options.model,
+    iconUrl: publicSettings.value?.site_logo
   })
 
   try {
@@ -2084,10 +2040,14 @@ const executeCcsImport = (row: ApiKey, clientType: CcSwitchClientType) => {
   }
 }
 
-const handleCcsClientSelect = (clientType: CcSwitchClientType) => {
+const handleCcsClientSelect = (payload: {
+  clientType: CcSwitchClientType
+  providerName: string
+  model: string
+}) => {
   const row = pendingCcsRow.value
   closeCcsClientSelect()
-  if (row) executeCcsImport(row, clientType)
+  if (row) executeCcsImport(row, payload)
 }
 
 const closeCcsClientSelect = () => {

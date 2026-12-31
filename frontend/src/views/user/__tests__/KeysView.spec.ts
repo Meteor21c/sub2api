@@ -301,16 +301,21 @@ describe('user KeysView column settings', () => {
   })
 
   it.each([
-    { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
-    { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },
-    { platform: 'antigravity', choice: 'geminiCli', app: 'gemini', webSocket: undefined },
-  ])('imports a $platform key to CC Switch after choosing $choice', async ({ platform, choice, app, webSocket }) => {
+    { platform: 'openai', clientType: 'codex-http', app: 'codex', webSocket: false },
+    { platform: 'openai', clientType: 'codex-websocket', app: 'codex', webSocket: true },
+    { platform: 'antigravity', clientType: 'gemini', app: 'gemini', webSocket: undefined },
+    { platform: 'anthropic', clientType: 'workbuddy', app: 'workbuddy', webSocket: undefined },
+  ])('imports a $platform key via One-Click Import after choosing $clientType', async ({ platform, clientType, app, webSocket }) => {
     listKeys.mockResolvedValueOnce({
-      items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Test group', platform } }],
+      items: [{ ...createApiKey(), name: 'plus', group_id: 1, group: { id: 1, name: 'Test group', platform } }],
       total: 1,
       page: 1,
       page_size: 20,
       pages: 1,
+    })
+    getPublicSettings.mockResolvedValueOnce({
+      site_name: '流星API',
+      site_logo: 'https://img.meteor21c.fun/logo-icon.png',
     })
     const wrapper = await mountView()
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
@@ -319,21 +324,29 @@ describe('user KeysView column settings', () => {
       const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
       await importButton.trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="default-importer-badge"]').text()).toContain('CC Switch')
+      expect((wrapper.get('[data-testid="ccs-provider-name-input"]').element as HTMLInputElement).value).toBe('流星API_plus')
       await wrapper.get('[data-test="close-dialog"]').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).not.toHaveBeenCalled()
 
       await importButton.trigger('click')
-      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      await wrapper.get(`[data-testid="ccs-client-option-${clientType}"]`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
       expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ccswitch:\/\/v1\/import\?/), '_self')
       const params = new URL(open.mock.calls[0][0] as string).searchParams
       expect(params.get('app')).toBe(app)
+      expect(params.get('name')).toBe('流星API_plus')
+      expect(params.get('iconUrl')).toBe('https://img.meteor21c.fun/logo-icon.png')
 
-      if (webSocket === undefined) {
+      if (app === 'gemini') {
         expect(params.get('endpoint')).toBe(`${window.location.origin}/antigravity`)
         expect(params.has('config')).toBe(false)
+      } else if (app === 'workbuddy') {
+        expect(params.get('endpoint')).toBe(`${window.location.origin}/v1/chat/completions`)
+        expect(params.get('apiFormat')).toBe('openai_chat')
+        expect(params.get('model')).toBe('claude-sonnet-4-6')
       } else {
         const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
         const [, provider] = config.split('[model_providers.sub2api]\n')
@@ -347,11 +360,50 @@ describe('user KeysView column settings', () => {
     }
   })
 
+  it('disables Gemini CLI on anthropic groups and honors custom provider name & model input', async () => {
+    listKeys.mockResolvedValueOnce({
+      items: [{ ...createApiKey(), name: 'dev-key', group_id: 1, group: { id: 1, name: 'Anthropic group', platform: 'anthropic' } }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    getPublicSettings.mockResolvedValueOnce({
+      site_name: '流星API',
+      site_logo: 'https://img.meteor21c.fun/logo-icon.png',
+    })
+    const wrapper = await mountView()
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    try {
+      await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
+      const geminiOption = wrapper.get('[data-testid="ccs-client-option-gemini"]')
+      expect((geminiOption.element as HTMLButtonElement).disabled).toBe(true)
+      expect(wrapper.findAll('[data-testid^="ccs-client-option-"]')).toHaveLength(12)
+
+      await wrapper.get('[data-testid="ccs-provider-name-input"]').setValue('流星API_自定义')
+      await wrapper.get('[data-testid="ccs-model-name-input"]').setValue('claude-opus-4-6')
+      await wrapper.get('[data-testid="ccs-client-option-opencode"]').trigger('click')
+
+      expect(open).toHaveBeenCalledTimes(1)
+      const params = new URL(open.mock.calls[0][0] as string).searchParams
+      expect(params.get('app')).toBe('opencode')
+      expect(params.get('name')).toBe('流星API_自定义')
+      expect(params.get('model')).toBe('claude-opus-4-6')
+      expect(params.get('apiFormat')).toBe('anthropic')
+      expect(params.get('endpoint')).toBe(`${window.location.origin}/v1`)
+      expect(params.get('iconUrl')).toBe('https://img.meteor21c.fun/logo-icon.png')
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it.each([
-    { choice: 'claudeCode', app: 'claude' },
-    { choice: 'codexHttp', app: 'codex' },
-    { choice: 'geminiCli', app: 'gemini' },
-  ])('imports a composite key to CC Switch as $app after choosing $choice', async ({ choice, app }) => {
+    { clientType: 'claude', app: 'claude' },
+    { clientType: 'codex-http', app: 'codex' },
+    { clientType: 'gemini', app: 'gemini' },
+  ])('imports a composite key to CC Switch as $app after choosing $clientType', async ({ clientType, app }) => {
     listKeys.mockResolvedValueOnce({
       items: [{ ...createApiKey(), group_id: 1, group: { id: 1, name: 'Composite group', platform: 'composite' } }],
       total: 1,
@@ -366,17 +418,14 @@ describe('user KeysView column settings', () => {
       await getButtonByText(wrapper, 'keys.importToCcSwitch').trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
       expect(open).not.toHaveBeenCalled()
-      const dialogText = wrapper.get('[role="dialog"]').text()
-      expect(dialogText).toContain('keys.ccsClientSelect.claudeCode')
-      expect(dialogText).toContain('keys.ccsClientSelect.codexHttp')
-      expect(dialogText).toContain('keys.ccsClientSelect.geminiCli')
-      expect(dialogText).not.toContain('keys.ccsClientSelect.codexWebSocket')
+      expect((wrapper.get('[data-testid="ccs-client-option-gemini"]').element as HTMLButtonElement).disabled).toBe(false)
 
-      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      await wrapper.get(`[data-testid="ccs-client-option-${clientType}"]`).trigger('click')
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(open).toHaveBeenCalledTimes(1)
       const params = new URL(open.mock.calls[0][0] as string).searchParams
       expect(params.get('app')).toBe(app)
+      expect(params.get('name')).toBe('sub2api_test-key')
 
       if (app === 'claude' || app === 'gemini') {
         expect(params.get('endpoint')).toBe(window.location.origin)
